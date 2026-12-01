@@ -1,7 +1,6 @@
 # Packaging and releasing
 
-**Nothing has been released.** There is no tag, no uploaded binary and no
-registry entry. This file describes how the distributable packages are built
+**Distribution must be verified per channel.** At the 2026-12-01 audit, GitHub Releases was empty and pub.dev could not be independently verified. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
 and checked, and the steps a release would take. Every step that publishes
 something is manual, needs the accounts listed at the end, and cannot be done
 by CI.
