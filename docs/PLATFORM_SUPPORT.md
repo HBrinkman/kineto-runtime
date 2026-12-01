@@ -1,13 +1,12 @@
 # Platform support
 
-**Status: pre-release.** No version has been released or tagged, no package is
-published, and no platform has been tested on physical hardware.
+**Status: pre-release source evidence.** The matrix below is historical test evidence, not proof of registry publication or current physical-device support. See [README](../README.md) for the 2026-12-01 distribution check. No physical-device evidence is recorded in this matrix.
 
 ## Evidence levels
 
 | Level | Meaning |
 | --- | --- |
-| **CI** | Run by the `runtime-tests` workflow on GitHub-hosted Ubuntu. The workflow is in place but has not run yet: nothing has been pushed. |
+| **CI** | Run by the `runtime-tests` workflow on GitHub-hosted Ubuntu. Check actual workflow runs for the pinned commit; workflow presence alone is not a pass. |
 | **Host** | Ran on a macOS host through the C ABI / wasm / Dart FFI. |
 | **Compile** | Builds. Says nothing about behaviour. |
 | **Package** | The staged distributable (`scripts/package_swift.sh`, `scripts/package_flutter.sh`) was built, verified and consumed by a new, throwaway app or package that compiled and linked against it (`tool/test_swift_consumer.sh`, `tool/test_flutter_consumer.sh`). Build only: nothing was launched. |

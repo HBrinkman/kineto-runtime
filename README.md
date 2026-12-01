@@ -9,18 +9,9 @@ this repository contains only the runtime.
 
 ## Status
 
-**Pre-release, source only.** No version is released or tagged, and nothing
-is published to CocoaPods, Swift Package registries, Maven, npm or pub.dev.
-Use a pinned commit SHA and build from source. Interfaces may still change.
+**Pre-release source baseline (2026-12-01).** The Flutter package manifest declares 0.1.0-dev.1 and this source checkout is not itself publishable. The staging script builds the distribution package. GitHub Releases was empty at the audit; this does not establish whether an independent pub.dev upload happened. The website repository describes a Flutter prerelease on pub.dev, but the registry could not be independently accessed during this audit. Verify [pub.dev package](https://pub.dev/packages/kineto_runtime) and [GitHub Releases](https://github.com/HBrinkman/kineto-runtime/releases) before claiming install availability.
 
-The Swift and Flutter packages can be staged for distribution
-(`scripts/package_swift.sh`, `scripts/package_flutter.sh`), with prebuilt
-binaries, checksums and license notices; publishing them is a separate,
-manual step that has not happened. See [docs/RELEASING.md](docs/RELEASING.md).
-
-No platform has been tested on physical hardware. See
-[docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md) for what is verified, and
-how.
+Use [platform support](docs/PLATFORM_SUPPORT.md) for evidence levels, not a marketing support claim. See [releasing](docs/RELEASING.md) for package staging and distribution verification. APIs may change.
 
 ## What is here
 
