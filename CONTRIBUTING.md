@@ -40,3 +40,7 @@ allowlist needs review before it is added.
 
 By contributing you agree that your contribution is licensed under the MIT
 License in `LICENSE`.
+
+## Evidence-based contributions
+
+Before substantive changes inspect relevant runtime source, public contracts, tests and accepted decisions. Check schema compatibility and extraction boundaries. After changes document the source revision, exact tests performed, supported target evidence, limitations and any reusable technical insight in the contribution. Distinguish source builds, staged packages, registry publication and device playback. Do not copy private project data, internal agent configuration, credentials or other nonredistributable material. Keep public contribution guidance within the existing allowed paths; do not weaken the extraction guard.
