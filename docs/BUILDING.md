@@ -157,16 +157,58 @@ dependencies { implementation(project(":KinetoRuntime")) }
 
 `runtimes/web` is a private ES module package (`"private": true`, not on
 npm). The wasm and its TypeScript types are committed under `runtimes/web/pkg`.
+For checkout-based development, use a file dependency such as
+`"@kineto/runtime": "file:../kineto-runtime/runtimes/web"`.
 
 ```sh
 cd runtimes/web && node ../parity/run_wasm_parity.mjs   # check the committed wasm
 ```
 
-Consume it by copying `runtimes/web/pkg` and `runtimes/web/src` from a known
-commit, or with a file dependency on a clone:
+Build a local npm tarball from the reviewed WASM already in the checkout.
+The staging script needs Node.js and a fresh output directory for its
+`kineto-runtime` subdirectory.
 
-```json
-{ "dependencies": { "@kineto/runtime": "file:../kineto-runtime/runtimes/web" } }
+```sh
+out=$(mktemp -d)
+scripts/package_web.sh --out "$out"
+npm pack --dry-run --ignore-scripts "$out/kineto-runtime"
+npm pack --ignore-scripts --pack-destination "$out" "$out/kineto-runtime"
+```
+
+Install the resulting `kineto-runtime-<version>.tgz` in your app with
+`npm install /path/to/kineto-runtime-<version>.tgz`. The tarball includes the
+ESM loader, TypeScript declarations, WASM, README, MIT license, and third-party
+notices. Installation uses the packaged binary and needs no Rust or FlatBuffers
+toolchain.
+
+```js
+import { loadKinetoRuntime } from "@kineto/runtime";
+
+const { KinetoWasmPlayer } = await loadKinetoRuntime();
+```
+
+The default loader fetches `kineto_engine_bg.wasm` next to the generated module.
+Preserve that relative location when serving the package and use the
+`application/wasm` content type. If the app serves WASM at a different URL,
+deploy the package's `@kineto/runtime/kineto_engine_bg.wasm` asset there and
+pass the URL to the same loader.
+
+```js
+const wasmUrl = new URL("/assets/kineto_engine_bg.wasm", location.href);
+const { KinetoWasmPlayer } = await loadKinetoRuntime({ module_or_path: wasmUrl });
+```
+
+TypeScript ESM projects can use `NodeNext` or `Bundler` resolution. Include
+`DOM` and `ESNext.Disposable` in the TypeScript `lib` list when targeting ES2022.
+To verify a tarball in a fresh consumer, install the test tools outside the
+checkout and run the consumer test.
+
+```sh
+npm install --prefix "$out/test-tools" --no-save --no-package-lock playwright@1.61.0 typescript@5.9.3
+export PLAYWRIGHT_BROWSERS_PATH="$out/browsers"
+node "$out/test-tools/node_modules/playwright/cli.js" install --only-shell chromium
+NODE_PATH="$out/test-tools/node_modules" node runtimes/parity/run_web_package_consumer.mjs \
+  "$out"/kineto-runtime-*.tgz "$out/test-tools/node_modules/typescript/bin/tsc" "$out/consumer"
 ```
 
 Rendering on the web is a Canvas 2D fallback; see `runtimes/web/README.md`

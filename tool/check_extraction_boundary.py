@@ -68,6 +68,7 @@ ALLOWED_PATHS = [
     "scripts/build_runtime_web.sh",
     "scripts/package_flutter.sh",
     "scripts/package_swift.sh",
+    "scripts/package_web.sh",
     "scripts/runtime_android_flutter_smoke.sh",
     # Shared parity tables the engine tests read; text, generated upstream.
     "test/fixtures/background/background_parity.txt",
