@@ -299,6 +299,11 @@ fn render_scene_to_canvas(canvas_id: &str, scene: &RenderScene) -> Result<(), St
 
     let width = canvas.width() as f64;
     let height = canvas.height() as f64;
+    // The background carries its own alpha, and fill and stroke colors
+    // already include node and ancestor opacity. Ignore the host's alpha
+    // for the whole scene and restore it after drawing.
+    context.save();
+    context.set_global_alpha(1.0);
     // Transparent, like the device surfaces: the host page decides what is
     // behind the artwork.
     context.clear_rect(0.0, 0.0, width, height);
@@ -313,7 +318,6 @@ fn render_scene_to_canvas(canvas_id: &str, scene: &RenderScene) -> Result<(), St
     }
 
     let base = surface_transform(scene, width, height);
-    context.save();
     for command in &scene.commands {
         draw_command(&context, command, base);
     }
@@ -362,7 +366,6 @@ fn draw_command(
     base: Affine,
 ) {
     context.save();
-    context.set_global_alpha(command.opacity);
     // The mask's outline, in the mask's own space, becomes the clip. A clip
     // survives the transform change back to this node's space.
     if let Some(clip) = &command.clip {
