@@ -13,12 +13,29 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 node --input-type=module - "$ROOT" "$2" <<'JS'
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 
 const [root, out] = process.argv.slice(2);
 const web = "runtimes/web";
 const source = JSON.parse(readFileSync(join(root, web, "package.json"), "utf8"));
+const name = "@kineto/runtime";
+const entryFile = "src/index.js";
+const typesFile = "src/index.d.ts";
+const main = `./${entryFile}`;
+const types = `./${typesFile}`;
+for (const [field, expected] of Object.entries({ name, main, types })) {
+  if (source?.[field] !== expected) throw new Error(`Expected source ${field} to be ${expected}`);
+}
+const version = source.version;
+const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const match = typeof version === "string" && semver.exec(version);
+if (!match || match[0] !== version || version.length > 256 ||
+    match.slice(1, 4).some((part) => !Number.isSafeInteger(Number(part))) ||
+    match[4]?.split(".").some((part) => /^0\d+$/.test(part))) {
+  throw new Error("Expected source version to be a valid SemVer version");
+}
+
 const wasm = "pkg/kineto_engine_bg.wasm";
 const wasmPath = `${web}/${wasm}`;
 const wasmBytes = readFileSync(join(root, wasmPath));
@@ -29,11 +46,11 @@ if (verified?.[1] !== wasmDigest) {
   throw new Error(`WASM does not match the reviewed SHA-256 for ${wasmPath}`);
 }
 
-const declaration = readFileSync(join(root, web, source.types), "utf8");
+const declaration = readFileSync(join(root, web, typesFile), "utf8");
 // NodeNext resolves .js specifiers to the adjacent .d.ts in an ESM package.
 const esmDeclaration = declaration.replaceAll('"../pkg/kineto_engine"', '"../pkg/kineto_engine.js"');
 const runtimeFiles = [
-  "src/index.js",
+  entryFile,
   "pkg/kineto_engine.js",
   "pkg/kineto_engine.d.ts",
   "pkg/kineto_engine_bg.wasm.d.ts",
@@ -49,35 +66,30 @@ const notices = [
   "licenses/upstream-notice-sources.json",
 ];
 const staged = {
-  name: source.name,
-  version: source.version,
+  name,
+  version,
   description: "Kineto document playback runtime for browsers",
   license: "MIT",
   type: "module",
-  main: source.main,
-  types: source.types,
+  main,
+  types,
   exports: {
-    ".": { types: source.types, import: source.main },
+    ".": { types, import: main },
     "./kineto_engine_bg.wasm": `./${wasm}`,
   },
-  files: [...runtimeFiles, wasm, "src/index.d.ts", ...notices, "README.md"],
+  files: [...runtimeFiles, wasm, typesFile, ...notices, "README.md"],
 };
 
-const parent = resolve(out);
-const packageDir = join(parent, "kineto-runtime");
-mkdirSync(parent, { recursive: true });
-mkdirSync(packageDir);
+const contents = new Map();
 for (const [prefix, files] of [[web, runtimeFiles], ["", notices]]) {
   for (const file of files) {
-    const target = join(packageDir, file);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(root, prefix, file), target);
+    contents.set(file, readFileSync(join(root, prefix, file)));
   }
 }
-writeFileSync(join(packageDir, wasm), wasmBytes);
-writeFileSync(join(packageDir, source.types), esmDeclaration);
-writeFileSync(join(packageDir, "package.json"), JSON.stringify(staged, null, 2) + "\n");
-writeFileSync(join(packageDir, "README.md"), `# @kineto/runtime
+contents.set(wasm, wasmBytes);
+contents.set(typesFile, esmDeclaration);
+contents.set("package.json", JSON.stringify(staged, null, 2) + "\n");
+contents.set("README.md", `# @kineto/runtime
 
 Kineto document playback for browsers using Canvas 2D and WebAssembly.
 Install the local npm tarball into an ESM project and import
@@ -91,6 +103,35 @@ Construct a \`KinetoWasmPlayer\` with the document bytes, call
 
 See \`LICENSE\` and \`THIRD_PARTY_NOTICES.md\` for license information.
 `);
+
+const parent = resolve(out);
+const outputInfo = lstatSync(parent, { throwIfNoEntry: false });
+if (outputInfo && !outputInfo.isDirectory()) throw new Error("Output path must be a directory");
+const packageDir = join(parent, "kineto-runtime");
+if (lstatSync(packageDir, { throwIfNoEntry: false })) throw new Error("Package directory already exists");
+const targets = Array.from(contents, ([file, content]) => {
+  const target = resolve(packageDir, file);
+  if (!target.startsWith(packageDir + sep)) throw new Error("Package file escapes the staging directory");
+  return [target, content];
+});
+
+process.umask(0o022);
+mkdirSync(parent, { recursive: true, mode: 0o755 });
+mkdirSync(packageDir, { mode: 0o755 });
+try {
+  chmodSync(packageDir, 0o755);
+  for (const directory of new Set(targets.map(([target]) => dirname(target)))) {
+    if (directory === packageDir) continue;
+    mkdirSync(directory, { mode: 0o755 });
+    chmodSync(directory, 0o755);
+  }
+  for (const [target, content] of targets) {
+    writeFileSync(target, content, { mode: 0o644, flag: "wx" });
+  }
+} catch (error) {
+  rmSync(packageDir, { recursive: true, force: true });
+  throw error;
+}
 
 console.log(`Staged ${staged.name}@${staged.version} at ${packageDir}`);
 console.log(`WASM SHA-256 ${wasmDigest}`);

@@ -165,8 +165,10 @@ cd runtimes/web && node ../parity/run_wasm_parity.mjs   # check the committed wa
 ```
 
 Build a local npm tarball from the reviewed WASM already in the checkout.
-The staging script needs Node.js and a fresh output directory for its
-`kineto-runtime` subdirectory.
+The staging script needs Node.js and creates a fresh `kineto-runtime`
+subdirectory. It validates the source package name, version and entry points
+before staging. Staged files use mode `0644` and directories use `0755`,
+regardless of the caller's umask. An existing `kineto-runtime` path stops staging.
 
 ```sh
 out=$(mktemp -d)
