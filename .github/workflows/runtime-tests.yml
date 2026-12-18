@@ -70,6 +70,10 @@ jobs:
           npx playwright install --with-deps chromium
           node examples/web/smoke.mjs
 
+      - name: Web opacity regression (headless Chromium)
+        working-directory: runtimes/web
+        run: npm run test:opacity
+
       - name: Tree unchanged by the checks
         run: |
           git status --porcelain --untracked-files=no
