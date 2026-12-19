@@ -1,3 +1,21 @@
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.publish.PublishingExtension
+import org.gradle.api.publish.maven.MavenPublication
+import org.gradle.api.publish.maven.tasks.PublishToMavenLocal
+import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
 plugins {
     id("com.android.library")
 }
@@ -71,4 +89,95 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:core-ktx:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
+}
+
+// Only the detached consumer harness uses this publication. Its coordinate
+// and file repository are fixed so an ordinary Android build cannot publish.
+abstract class PrepareKinetoLocalMavenNotices @Inject constructor(
+    private val fileSystem: FileSystemOperations
+) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rootNotices: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val dependencyNotices: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun collectNotices() {
+        fileSystem.sync {
+            into(outputDirectory)
+            from(rootNotices) { into("META-INF/kineto/runtime") }
+            from(dependencyNotices) { into("META-INF/kineto/runtime/licenses") }
+        }
+    }
+}
+
+if (providers.gradleProperty("kinetoLocalMaven").orNull == "true") {
+    apply(plugin = "maven-publish")
+
+    val rootNoticeFiles = listOf("LICENSE", "THIRD_PARTY_NOTICES.md").map(repoRoot::resolve)
+    val dependencyNoticeFiles = listOf("licenses/RUST_LICENSE_TEXTS.txt", "licenses/rust-crates.tsv").map(repoRoot::resolve)
+    val missingNotices = (rootNoticeFiles + dependencyNoticeFiles).filterNot { it.isFile }
+    check(missingNotices.isEmpty()) { "Missing notices for local Maven staging: $missingNotices" }
+    val prepareNotices = tasks.register<PrepareKinetoLocalMavenNotices>("prepareKinetoLocalMavenNotices") {
+        rootNotices.from(rootNoticeFiles)
+        dependencyNotices.from(dependencyNoticeFiles)
+    }
+    androidComponents {
+        onVariants(selector().withBuildType("release")) { variant ->
+            checkNotNull(variant.sources.resources).addGeneratedSourceDirectory(prepareNotices) { it.outputDirectory }
+        }
+    }
+    android {
+        publishing {
+            singleVariant("release") {
+                withSourcesJar()
+            }
+        }
+    }
+
+    val localRepository = layout.buildDirectory.dir("kineto-local-maven")
+    extensions.configure<PublishingExtension> {
+        repositories {
+            maven {
+                name = "KinetoLocalTest"
+                url = localRepository.get().asFile.toURI()
+            }
+        }
+        publications {
+            create<MavenPublication>("kinetoLocalTest") {
+                groupId = "invalid.kineto"
+                artifactId = "kineto-runtime"
+                version = "0.0.0-local"
+                pom {
+                    name.set("Kineto Android runtime (local test)")
+                    licenses {
+                        license { name.set("MIT") }
+                    }
+                }
+            }
+        }
+    }
+    afterEvaluate {
+        extensions.getByType<PublishingExtension>().publications.named<MavenPublication>("kinetoLocalTest") {
+            from(components["release"])
+        }
+    }
+    tasks.withType<PublishToMavenLocal>().configureEach { enabled = false }
+    tasks.withType<PublishToMavenRepository>().configureEach {
+        doFirst {
+            val destination = localRepository.get().asFile
+            check(repository.url.scheme == "file" && File(repository.url) == destination) {
+                "Expected the fixed Kineto file repository"
+            }
+            check(!Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                "Local Maven staging repository already exists: ${destination.path}"
+            }
+        }
+    }
 }
