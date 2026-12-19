@@ -5,8 +5,8 @@
 #
 #   tool/test_flutter_consumer.sh [--package DIR] [--keep] [TARGET ...]
 #
-#   --package DIR  staged package (default build/dist/flutter/kineto_runtime,
-#                  from scripts/package_flutter.sh)
+#   --package DIR  staged package without symlinks (default
+#                  build/dist/flutter/kineto_runtime)
 #   --keep         keep the temporary app and print its path
 #   TARGET         any of: web apk ios-spm ios-pods ios-sim (default: all)
 #
@@ -24,13 +24,13 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 PKG_SRC="$ROOT/build/dist/flutter/kineto_runtime"
 KEEP=0
 TARGETS=()
 while (($#)); do
   case "$1" in
-    --package) PKG_SRC="$(cd "$2" && pwd)"; shift ;;
+    --package) PKG_SRC="$2"; shift ;;
     --keep) KEEP=1 ;;
     -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
     web | apk | ios-spm | ios-pods | ios-sim) TARGETS+=("$1") ;;
@@ -39,7 +39,45 @@ while (($#)); do
   shift
 done
 ((${#TARGETS[@]})) || TARGETS=(web apk ios-spm ios-pods ios-sim)
-[[ -f "$PKG_SRC/pubspec.yaml" ]] || { echo "error: no staged package at $PKG_SRC (run scripts/package_flutter.sh)" >&2; exit 1; }
+# Check the supplied path before cd or copy. lstat and scandir's no-follow
+# check also catch broken links without inspecting their targets.
+PKG_SRC="$(python3 -I - "$PKG_SRC" <<'PY'
+import os
+from pathlib import Path
+import stat
+import sys
+
+package = Path(sys.argv[1]).absolute()
+
+def unlinked_mode(path):
+    mode = path.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        raise SystemExit(f"error: staged package path contains a symlink: {path}")
+    return mode
+
+try:
+    for path in (*reversed(package.parents), package):
+        unlinked_mode(path)
+    if not stat.S_ISREG(unlinked_mode(package / "pubspec.yaml")):
+        raise FileNotFoundError
+    pending = [package]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise SystemExit(f"error: staged package contains a symlink: {entry.path}")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+except FileNotFoundError:
+    raise SystemExit(f"error: no staged package at {package} (run scripts/package_flutter.sh)")
+except OSError as error:
+    raise SystemExit(f"error: cannot inspect staged package: {error}")
+# Command substitution would otherwise strip part of the validated path.
+if str(package).endswith("\n"):
+    raise SystemExit("error: staged package path must not end with a line feed")
+print(package)
+PY
+)"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kineto-flutter-consumer.XXXXXX")"
 if ((KEEP)); then trap 'echo "kept: $WORK"' EXIT; else trap 'rm -rf "$WORK"' EXIT; fi
@@ -47,7 +85,7 @@ if ((KEEP)); then trap 'echo "kept: $WORK"' EXIT; else trap 'rm -rf "$WORK"' EXI
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "==> pristine package copy and new app in $WORK"
-cp -R "$PKG_SRC" "$WORK/kineto_runtime"
+cp -RP "$PKG_SRC" "$WORK/kineto_runtime"
 rm -rf "$WORK/kineto_runtime/.dart_tool" "$WORK/kineto_runtime/build"
 flutter create --no-pub --org dev.example.kinetoconsumer --project-name kineto_consumer \
   --platforms ios,android,web "$WORK/app" >"$WORK/create.log" 2>&1 || { cat "$WORK/create.log"; fail "flutter create"; }
@@ -75,10 +113,17 @@ PY
 set_spm true
 
 cat >"$APP/lib/main.dart" <<'EOF'
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:kineto_runtime/kineto_runtime.dart';
 
-void main() => runApp(const MaterialApp(home: Scaffold(body: Player())));
+void main() => runApp(WidgetsApp(
+  color: const Color(0xFFFFFFFF),
+  textStyle: const TextStyle(color: Color(0xFF000000)),
+  builder: (context, child) => const ColoredBox(
+    color: Color(0xFFFFFFFF),
+    child: Player(),
+  ),
+));
 
 class Player extends StatefulWidget {
   const Player({super.key});
@@ -110,7 +155,7 @@ class _PlayerState extends State<Player> {
   Widget build(BuildContext context) {
     if (_error != null) return Center(child: Text('$_error'));
     final player = _player;
-    if (player == null) return const Center(child: CircularProgressIndicator());
+    if (player == null) return const Center(child: Text('Loading…'));
     return player.asWidget();
   }
 }
