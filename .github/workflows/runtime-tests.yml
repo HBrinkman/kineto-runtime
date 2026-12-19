@@ -74,6 +74,10 @@ jobs:
         working-directory: runtimes/web
         run: npm run test:opacity
 
+      - name: Web IK carrier conformance
+        working-directory: runtimes/web
+        run: npm run test:ik-carrier
+
       - name: Tree unchanged by the checks
         run: |
           git status --porcelain --untracked-files=no

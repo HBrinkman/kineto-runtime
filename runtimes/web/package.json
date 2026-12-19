@@ -13,6 +13,7 @@
     "build:wasm": "../../scripts/build_runtime_web.sh",
     "test:parity": "node ../parity/run_wasm_parity.mjs",
     "test:opacity": "node ../parity/run_web_opacity.mjs",
+    "test:ik-carrier": "node ../parity/run_web_ik_carrier.mjs",
     "test:flutter-web-smoke": "node ../parity/run_flutter_web_smoke.mjs"
   },
   "devDependencies": {
