@@ -888,3 +888,78 @@ fn a_bone_length_override_changes_the_ik_solve() {
         "a longer root bone should reach the target differently: {rest} vs {stretched}"
     );
 }
+
+fn assert_two_bone_pose(
+    bones: &[RuntimeBone],
+    bend: i8,
+    root: [f64; 2],
+    knee: [f64; 2],
+    goal: [f64; 2],
+) {
+    let mut chain = two_bone_chain_descriptor(RuntimeIkSolverKind::TwoBone);
+    chain.bend_direction = bend;
+    let target = RuntimeIkTarget {
+        id: chain.target_id.clone(),
+        position: Point2 {
+            x: goal[0],
+            y: goal[1],
+        },
+        extent: (0.0, 0.0),
+        parent_id: None,
+        interactive: false,
+    };
+    let fk = evaluate_skeletal(bones, &[chain], &[target]);
+    let upper = fk["b0"];
+    let lower = fk["b1"];
+    let tip = bone_world_tip(&bones[1], lower);
+    let actual = [
+        [upper[12], upper[13]],
+        [lower[12], lower[13]],
+        [tip.x, tip.y],
+    ];
+    let expected = [root, knee, goal];
+    assert!(
+        actual
+            .iter()
+            .flatten()
+            .zip(expected.iter().flatten())
+            .all(|(got, want)| (got - want).abs() <= 1e-9),
+        "bend {bend}: expected root, knee, tip {expected:?}, got {actual:?}"
+    );
+}
+
+// Two 100-unit links spanning 120 form two 60-80-100 triangles.
+// The bend sign picks which side of the vertical chord contains the knee.
+#[test]
+fn two_bone_positive_bend_reaches_via_the_right_knee() {
+    assert_two_bone_pose(&two_bone_chain(), 1, [0.0, 0.0], [80.0, 60.0], [0.0, 120.0]);
+}
+
+#[test]
+fn two_bone_negative_bend_reaches_via_the_left_knee() {
+    assert_two_bone_pose(
+        &two_bone_chain(),
+        -1,
+        [0.0, 0.0],
+        [-80.0, 60.0],
+        [0.0, 120.0],
+    );
+}
+
+#[test]
+fn two_bone_unequal_links_reach_under_a_rotated_parent() {
+    let mut bones = two_bone_chain();
+    bones[0].parent_id = Some("parent".to_owned());
+    bones[0].local_position.y = 20.0;
+    bones[1].length = 65.0;
+    bones.push(RuntimeBone {
+        local_position: Point2 { x: 200.0, y: 50.0 },
+        local_rotation: PI / 2.0,
+        length: 20.0,
+        ..bone("parent")
+    });
+
+    // The parent places the base 20 units to its left. The two world-space
+    // link vectors (-80, 60) and (-25, -60) have lengths 100 and 65.
+    assert_two_bone_pose(&bones, 1, [180.0, 50.0], [100.0, 110.0], [75.0, 50.0]);
+}
