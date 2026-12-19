@@ -144,7 +144,16 @@ pub fn evaluate_skeletal(
     chains: &[RuntimeIkChain],
     targets: &[RuntimeIkTarget],
 ) -> HashMap<String, Matrix4> {
-    let initial_fk = solve_fk(bones);
+    evaluate_skeletal_from_fk(bones, chains, targets, solve_fk(bones))
+}
+
+/// Reuse the unsolved pose when the player already evaluated it for targets.
+pub(crate) fn evaluate_skeletal_from_fk(
+    bones: &[RuntimeBone],
+    chains: &[RuntimeIkChain],
+    targets: &[RuntimeIkTarget],
+    initial_fk: HashMap<String, Matrix4>,
+) -> HashMap<String, Matrix4> {
     if chains.is_empty() {
         return initial_fk;
     }

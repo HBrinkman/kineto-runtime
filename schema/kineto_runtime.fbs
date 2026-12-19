@@ -703,6 +703,9 @@ table IkTarget {
   follows_pointer: bool = false;
   follow_scope:    TargetFollowScope = Anywhere;
   follow_feel:     TargetFollowFeel = Snap;
+  // Keep the target in document space even when its rig or group moves.
+  // Older targets inherit motion from the chain root's parent and group.
+  world_space:     bool = false;
 }
 
 

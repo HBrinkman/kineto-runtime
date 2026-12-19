@@ -3,12 +3,15 @@ use std::collections::{HashMap, HashSet};
 use crate::animation::blend::{blend_ordered, mix_samples, LayerSample};
 use crate::animation::{evaluate_animation, static_property_key, NodeOverrides, PropertyValue};
 use crate::bindings::apply_bindings;
+use crate::bones::ik_evaluator::evaluate_skeletal_from_fk;
 use crate::bones::{
-    bones_from_document, evaluate_skeletal, ik_chains_from_document, ik_targets_from_document,
-    Matrix4, RuntimeIkTarget,
+    bones_from_document, ik_chains_from_document, ik_targets_from_document, solve_fk, Matrix4,
+    Point2, RuntimeBone, RuntimeIkTarget,
 };
 use crate::format;
-use crate::hierarchy::{apply_point, group_carry_deltas, invert, IDENTITY};
+use crate::hierarchy::{
+    apply_point, group_carry_deltas, invert, multiply, parent_map, Affine, IDENTITY,
+};
 use crate::state_machine::blend_states::weights_for_state;
 use crate::state_machine::{
     layers_of, LayerGraph, SmEvalState, SmEvaluator, SmInputValues, TransitionManager,
@@ -43,9 +46,8 @@ pub struct EvaluatedFrame {
     pub active_animation_id: Option<String>,
     pub node_overrides: HashMap<String, NodeOverrides>,
     pub fk: HashMap<String, Matrix4>,
-    /// Targets in the pose this frame put them in — keyframes applied, group
-    /// carried. Hit-testing a region reads these rather than the stored
-    /// positions, so a region moves with what it belongs to (issue #74).
+    /// World positions used by IK and constraints. Input travel boxes stay
+    /// centered on the authored positions in the document.
     pub ik_targets: Vec<RuntimeIkTarget>,
 }
 
@@ -822,6 +824,7 @@ impl KinetoPlayer {
         apply_bindings(&document, &self.number_values(), &mut node_overrides);
 
         let mut bones = bones_from_document(&document);
+        let mut stretches = HashMap::new();
         for bone in &mut bones {
             let Some(overrides) = node_overrides.get(&bone.id) else {
                 continue;
@@ -834,7 +837,12 @@ impl KinetoPlayer {
             // *overwrote* any real rotation track on it, because overrides are
             // keyed by property (issue #111).
             if let Some(length) = overrides.scalar("boneLength") {
+                let original = bone.length;
                 bone.length = length.max(0.0);
+                let change = bone.length - original;
+                if change.abs() > 1e-9 {
+                    stretches.insert(bone.id.clone(), (original, change));
+                }
             }
             // A keyed joint move (issue #214), in the space of `local_x/y`.
             // Only the posed bone moves: the bind pose skinning measures
@@ -848,6 +856,21 @@ impl KinetoPlayer {
             }
         }
 
+        // A connected joint follows the change in its parent's length.
+        // Test the setup coordinates so keyed joint offsets remain additive.
+        if !stretches.is_empty() {
+            for (bone, setup) in bones.iter_mut().zip(document.bones().unwrap_or_default()) {
+                let Some(&(length, change)) = setup.parent_id().and_then(|id| stretches.get(id))
+                else {
+                    continue;
+                };
+                if setup.local_x().abs() < 0.5 && (f64::from(setup.local_y()) - length).abs() < 0.5
+                {
+                    bone.local_position.y += change;
+                }
+            }
+        }
+
         let mut targets = ik_targets_from_document(&document);
         for target in &mut targets {
             if let Some(overrides) = node_overrides.get(&target.id) {
@@ -858,15 +881,6 @@ impl KinetoPlayer {
                     target.position.y = y;
                 }
             }
-            // A following target is being pointed at the finger right now, and
-            // that wins over a keyframe or a binding. The editor makes the
-            // three interaction modes mutually exclusive, so a well-formed
-            // document never has both driving one target — this only decides
-            // the order for one that does.
-            if let Some((x, y)) = self.follow_position.get(&target.id).copied() {
-                target.position.x = x;
-                target.position.y = y;
-            }
         }
 
         // A group carries the targets inside it, the way it carries the
@@ -874,6 +888,7 @@ impl KinetoPlayer {
         // are authored in the same space as the stored position, and before
         // the solve, which reads world space.
         let carries = group_carry_deltas(&document, &node_overrides);
+        let mut roots_before_groups = HashMap::new();
         if !carries.is_empty() {
             // A group carries the rig rooted in it, too: root bones only,
             // because FK carries their children off them (issue #74).
@@ -887,37 +902,36 @@ impl KinetoPlayer {
                 let Some(delta) = carries.get(group_id) else {
                     continue;
                 };
+                roots_before_groups
+                    .insert(bone.id.clone(), (bone.local_position, bone.local_rotation));
                 let (x, y) = apply_point(*delta, bone.local_position.x, bone.local_position.y);
                 bone.local_position.x = x;
                 bone.local_position.y = y;
                 bone.local_rotation += delta[1].atan2(delta[0]);
             }
         }
-        if !carries.is_empty() {
+        let initial_fk = solve_fk(&bones);
+        if !node_overrides.is_empty() {
+            carry_targets(
+                &document,
+                &bones,
+                &initial_fk,
+                &carries,
+                &roots_before_groups,
+                &mut targets,
+            );
+        }
+        // A live follow point is already in document space. It wins over
+        // the carried key or binding for both IK and downstream constraints.
+        if !self.follow_position.is_empty() {
             for target in &mut targets {
-                let Some(parent_id) = target.parent_id.as_deref() else {
-                    continue;
-                };
-                let Some(delta) = carries.get(parent_id) else {
-                    continue;
-                };
-                let (x, y) = apply_point(*delta, target.position.x, target.position.y);
-                target.position.x = x;
-                target.position.y = y;
-                // A rotated group would shear an axis-aligned extent, which the
-                // model cannot express, so only the scale is taken.
-                let scale_x = (delta[0] * delta[0] + delta[1] * delta[1]).sqrt();
-                let scale_y = (delta[2] * delta[2] + delta[3] * delta[3]).sqrt();
-                target.extent = (target.extent.0 * scale_x, target.extent.1 * scale_y);
+                if let Some(&point) = self.follow_position.get(&target.id) {
+                    (target.position.x, target.position.y) = point;
+                }
             }
         }
-
         let chains = ik_chains_from_document(&document);
-        let mut fk = if bones.is_empty() {
-            HashMap::new()
-        } else {
-            evaluate_skeletal(&bones, &chains, &targets)
-        };
+        let mut fk = evaluate_skeletal_from_fk(&bones, &chains, &targets, initial_fk);
 
         // Constraints run last, on the posed targets: an iris follows the
         // target *after* the timeline has moved it (issue #111). Their result
@@ -1617,6 +1631,135 @@ impl KinetoPlayer {
             .map(|input| input.id().to_owned())
             .ok_or_else(|| format!("Unknown input name \"{input_name}\""))
     }
+}
+
+/// Use the parent's axes at the chain root's base. The root translation
+/// includes keyed placement, but its own rotation must never steer its goal.
+fn carrier_frame(fk: &HashMap<String, Matrix4>, root: &RuntimeBone) -> Option<Affine> {
+    let parent = fk.get(root.parent_id.as_deref()?)?;
+    let base = fk.get(&root.id)?;
+    Some([
+        parent[0], parent[1], parent[4], parent[5], base[12], base[13],
+    ])
+}
+
+fn carry_targets(
+    document: &format::Document<'_>,
+    bones: &[RuntimeBone],
+    posed_fk: &HashMap<String, Matrix4>,
+    groups: &HashMap<String, Affine>,
+    roots_before_groups: &HashMap<String, (Point2, f64)>,
+    targets: &mut [RuntimeIkTarget],
+) {
+    if targets.is_empty() {
+        return;
+    }
+    let by_id: HashMap<_, _> = bones.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut setup_fk = None;
+    let mut group_parents = None;
+    // The decoder keeps wire order. Borrow carrier metadata directly so
+    // callers constructing RuntimeIkTarget literals need no extra fields.
+    for (target, spec) in targets
+        .iter_mut()
+        .zip(document.ik_targets().unwrap_or_default())
+    {
+        if spec.world_space() {
+            continue;
+        }
+        let carrier = by_id.get(spec.chain_root_id()).and_then(|&root| {
+            let posed = carrier_frame(posed_fk, root)?;
+            let setup = setup_fk.get_or_insert_with(|| solve_fk(&bones_from_document(document)));
+            let rest = carrier_frame(setup, root)?;
+            Some((root, multiply(posed, invert(rest)?)))
+        });
+        if let Some((_, delta)) = carrier {
+            (target.position.x, target.position.y) =
+                apply_point(delta, target.position.x, target.position.y);
+        }
+        let Some(group) = spec.parent_id() else {
+            continue;
+        };
+        if groups.is_empty() {
+            continue;
+        }
+        // A child can cancel its parent's motion, giving it an identity
+        // world delta even though its own movement still matters.
+        let delta = groups.get(group).copied().unwrap_or(IDENTITY);
+        // Extents belong to the target group, independent of the joint pose.
+        target.extent.0 *= delta[0].hypot(delta[1]);
+        target.extent.1 *= delta[2].hypot(delta[3]);
+        let rig_root = carrier.and_then(|(root, _)| {
+            std::iter::successors(Some(root), |bone| {
+                by_id.get(bone.parent_id.as_deref()?).copied()
+            })
+            .take(bones.len())
+            .last()
+        });
+        let motion = rig_root
+            .and_then(|root| {
+                let rig = root.group_id.as_deref()?;
+                let rig_only = if rig == group {
+                    IDENTITY
+                } else {
+                    let parents = group_parents.get_or_insert_with(|| parent_map(document));
+                    unshared_rig_motion(rig, group, parents, groups)?
+                };
+                let before = roots_before_groups
+                    .get(&root.id)
+                    .copied()
+                    .unwrap_or((root.local_position, root.local_rotation));
+                Some(multiply(delta, undo_shared_fk(root, before, rig_only)))
+            })
+            .unwrap_or(delta);
+        (target.position.x, target.position.y) =
+            apply_point(motion, target.position.x, target.position.y);
+    }
+}
+
+/// Keep any motion below the shared ancestor on the rig's own branch.
+fn unshared_rig_motion(
+    rig: &str,
+    group: &str,
+    parents: &HashMap<String, String>,
+    groups: &HashMap<String, Affine>,
+) -> Option<Affine> {
+    let ancestors = |id| {
+        std::iter::successors(Some(id), |id| parents.get(*id).map(String::as_str))
+            .take(parents.len() + 1)
+    };
+    let rig_path: HashSet<_> = ancestors(rig).collect();
+    let shared = ancestors(group).find(|id| rig_path.contains(id))?;
+    if shared == rig {
+        return Some(IDENTITY);
+    }
+    let common = *groups.get(shared)?;
+    let full = groups.get(rig).copied().unwrap_or(IDENTITY);
+    // A collapsed ancestor cannot be inverted to isolate the rig branch.
+    // Still apply the target's full group delta once.
+    Some(invert(common).map_or(IDENTITY, |inverse| multiply(inverse, full)))
+}
+
+/// FK moves the rig origin and rotates unit axes. Map that rigid frame
+/// back to the one without the shared group, so the target can receive
+/// its full affine (including scale) exactly once.
+fn undo_shared_fk(
+    root: &RuntimeBone,
+    (origin, rotation): (Point2, f64),
+    rig_only: Affine,
+) -> Affine {
+    let (x, y) = apply_point(rig_only, origin.x, origin.y);
+    let clamp = |angle: f64| angle.clamp(root.min_rotation, root.max_rotation);
+    let turn = clamp(rotation + rig_only[1].atan2(rig_only[0])) - clamp(root.local_rotation);
+    let (sin, cos) = turn.sin_cos();
+    let posed = root.local_position;
+    [
+        cos,
+        sin,
+        -sin,
+        cos,
+        x - cos * posed.x + sin * posed.y,
+        y - sin * posed.x - cos * posed.y,
+    ]
 }
 
 /// Whether the shape covers a point **in its own local space** — the caller
