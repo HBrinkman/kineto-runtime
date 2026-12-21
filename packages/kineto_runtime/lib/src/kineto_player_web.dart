@@ -194,7 +194,17 @@ final class KinetoPlayer {
 
   List<String> takeFiredAudioEvents() => _unsupported();
 
-  Offset documentPoint(Offset position, Size viewSize) => _unsupported();
+  Offset documentPoint(Offset position, Size viewSize) {
+    _checkOpen();
+    final point = web_bridge.wasmDocumentPoint(
+      _checkedWasmPlayer(),
+      position.dx,
+      position.dy,
+      viewSize.width,
+      viewSize.height,
+    );
+    return Offset(point[0], point[1]);
+  }
 
   double? overrideScalar(String nodeId, String key) => _unsupported();
 

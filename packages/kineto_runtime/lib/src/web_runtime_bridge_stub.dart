@@ -27,6 +27,16 @@ void setWasmNumber(
   final _ = (player, stateMachineId, inputName, value);
 }
 
+Float64List wasmDocumentPoint(
+  Object player,
+  double x,
+  double y,
+  double width,
+  double height,
+) {
+  throw UnsupportedError('The wasm bridge exists only on web.');
+}
+
 int wasmPointerEvent(Object player, String event, double x, double y) {
   final _ = (player, event, x, y);
   throw UnsupportedError('The wasm bridge exists only on web.');

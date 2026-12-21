@@ -20,7 +20,7 @@ final class KinetoPlayerView extends StatefulWidget {
   final KinetoPlayer player;
   final bool autoplay;
 
-  /// Not delivered on this platform yet.
+  /// Reports down and up with the number of listeners fired, including zero.
   final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
 
   @override
@@ -47,8 +47,7 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
       _lastTick = null;
       _error = null;
       _stopLoop();
-    }
-    if (oldWidget.autoplay != widget.autoplay) {
+    } else if (oldWidget.autoplay != widget.autoplay) {
       _updateLoop();
     }
   }
@@ -74,8 +73,10 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _CanvasHost(
+                  key: ObjectKey(widget.player),
                   player: widget.player,
                   canvasId: _canvasId,
+                  onPointerEvent: widget.onPointerEvent,
                   onReady: _updateLoop,
                   onError: _setError,
                 ),
@@ -151,18 +152,90 @@ void _writeSmokePlaybackState(double currentTime) {
       '__kinetoRuntimeCurrentTime'.toJS, currentTime.toJS);
 }
 
-final class _CanvasHost extends StatelessWidget {
+final class _CanvasHost extends StatefulWidget {
   const _CanvasHost({
+    super.key,
     required this.player,
     required this.canvasId,
+    required this.onPointerEvent,
     required this.onReady,
     required this.onError,
   });
 
   final KinetoPlayer player;
   final String canvasId;
+  final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
   final VoidCallback onReady;
   final ValueChanged<Object> onError;
+
+  @override
+  State<_CanvasHost> createState() => _CanvasHostState();
+}
+
+final class _CanvasHostState extends State<_CanvasHost> {
+  static const _events = [
+    'pointerdown',
+    'pointerup',
+    'pointercancel',
+    'lostpointercapture',
+  ];
+  late final JSFunction _listener = _onPointer.toJS;
+  web.HTMLCanvasElement? _canvas;
+  int? _activePointer;
+  late Offset _downPoint;
+
+  void _onPointer(web.PointerEvent event) {
+    final canvas = _canvas;
+    if (canvas == null || !canvas.isConnected || widget.player.isDisposed) {
+      return;
+    }
+    final down = event.type == 'pointerdown';
+    if (down ? _activePointer != null : _activePointer != event.pointerId) {
+      return;
+    }
+
+    // Both the point and the surface passed to wasm must use backing pixels.
+    final rect = canvas.getBoundingClientRect();
+    final size = Size(canvas.width.toDouble(), canvas.height.toDouble());
+    final hasSize = rect.width > 0 && rect.height > 0 && !size.isEmpty;
+    if (down && !hasSize) return;
+    final point = hasSize && (down || event.type == 'pointerup')
+        ? widget.player.documentPoint(
+            Offset(
+              (event.clientX - rect.left) * size.width / rect.width,
+              (event.clientY - rect.top) * size.height / rect.height,
+            ),
+            size,
+          )
+        : _downPoint;
+    if (down) {
+      if (event.isTrusted) canvas.setPointerCapture(event.pointerId);
+      _activePointer = event.pointerId;
+      _downPoint = point;
+    } else {
+      // Cancellation and capture loss release the machine exactly once.
+      _activePointer = null;
+    }
+    final kind = down ? KinetoPointerEvent.down : KinetoPointerEvent.up;
+    final fired = widget.player.pointerEvent(kind, point.dx, point.dy);
+    widget.onPointerEvent?.call(kind, fired);
+  }
+
+  @override
+  void dispose() {
+    final canvas = _canvas;
+    if (canvas != null) {
+      for (final type in _events) {
+        canvas.removeEventListener(type, _listener);
+      }
+      final pointer = _activePointer;
+      if (pointer != null && canvas.hasPointerCapture(pointer)) {
+        canvas.releasePointerCapture(pointer);
+      }
+      _canvas = null;
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -177,38 +250,37 @@ final class _CanvasHost extends StatelessWidget {
           tagName: 'canvas',
           onElementCreated: (element) {
             final canvas = element as web.HTMLCanvasElement;
-            canvas.id = canvasId;
+            canvas.id = widget.canvasId;
             canvas.width = 640;
             canvas.height = 360;
             canvas.style.width = '100%';
             canvas.style.height = '100%';
             canvas.style.display = 'block';
-            _renderWhenAttached(player, canvasId, onReady, onError);
+            _canvas = canvas;
+            for (final type in _events) {
+              canvas.addEventListener(type, _listener);
+            }
+            _renderWhenAttached();
           },
         ),
       ),
     );
   }
-}
 
-Future<void> _renderWhenAttached(
-  KinetoPlayer player,
-  String canvasId,
-  VoidCallback onReady,
-  ValueChanged<Object> onError,
-) async {
-  Object? lastError;
-  for (var attempt = 0; attempt < 20; attempt += 1) {
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    try {
-      player.renderToCanvas(canvasId);
-      onReady();
-      return;
-    } on Object catch (error) {
-      lastError = error;
-      // The element is created before attachment. Retry until the canvas is in
-      // the document and wasm can resolve it by id.
+  Future<void> _renderWhenAttached() async {
+    Object? lastError;
+    for (var attempt = 0; attempt < 20; attempt += 1) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (!mounted || widget.player.isDisposed) return;
+      try {
+        widget.player.renderToCanvas(widget.canvasId);
+        widget.onReady();
+        return;
+      } on Object catch (error) {
+        lastError = error;
+        // The element is created before wasm can resolve it by id.
+      }
     }
+    if (lastError != null) widget.onError(lastError);
   }
-  if (lastError != null) onError(lastError);
 }

@@ -45,6 +45,23 @@ void setWasmNumber(
   );
 }
 
+Float64List wasmDocumentPoint(
+  Object player,
+  double x,
+  double y,
+  double width,
+  double height,
+) =>
+    _jsPlayer(player)
+        .callMethod<JSFloat64Array>(
+          'documentPoint'.toJS,
+          x.toJS,
+          y.toJS,
+          width.toJS,
+          height.toJS,
+        )
+        .toDart;
+
 int wasmPointerEvent(Object player, String event, double x, double y) =>
     _jsPlayer(player)
         .callMethod<JSNumber>(
