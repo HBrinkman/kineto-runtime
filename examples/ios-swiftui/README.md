@@ -1,9 +1,12 @@
 # iOS example (SwiftUI)
 
-A SwiftUI app that plays `sample.kvk` with `KinetoPlayerViewController` and
-lists the document's state machines and inputs. It depends on the repository's
-root `Package.swift` as a local package (`../..`), and bundles
-`packages/kineto_runtime/example/assets/sample.kvk` by reference.
+A SwiftUI gallery of the documents in
+`packages/kineto_runtime/example/assets/gallery`, played with
+`KinetoPlayerViewController`: a control for each state machine input, play and
+pause, sounds through `KinetoAudioDirector`, and a log. It depends on the
+repository's root `Package.swift` as a local package (`../..`) and bundles the
+`gallery` and `sounds` folders by reference. The launch argument
+`-file button.kvk` opens that document first.
 
 ```sh
 scripts/bootstrap.sh ios                 # from the repository root, once

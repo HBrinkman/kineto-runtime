@@ -304,6 +304,19 @@ table Text {
   // M3.8.3: multi-run styled text (appended last — append-only rule).
   // When non-empty, supersedes the flat content/font_* fields above.
   runs: [TextRun];
+  // Text on a path (appended — append-only rule). `path_id` names the Path
+  // node the glyphs follow; null = ordinary box text. `path_offset` is the
+  // distance along the path where the text starts, in document units;
+  // `path_flip` paints on the other side of the path. When set, the text
+  // ignores its own transform and box, exactly like the editor.
+  path_id: string;
+  path_offset: float = 0.0;
+  path_flip: bool = false;
+  // Where lines wrap (appended — append-only rule). 0 = only at a newline:
+  // text whose box follows its content, and every file written before this
+  // field. `width` cannot say it, because an auto-sized box is as wide as the
+  // text was when it was measured, and animated text outgrows it.
+  wrap_width: float = 0.0;
 }
 
 // ── Image (M3.8 raster fallback) ──────────────────────────────────────────────
@@ -334,6 +347,10 @@ table CompoundPath {
   stroke: Stroke;
   fill_v2: FillV2;
   fills_v2: [FillV2];
+  // Drop shadows and blur, as on Shape and Path. Appended (runtime parity
+  // plan, part C): compound paths carried effects in the editor and lost
+  // them on export. Older files read as no effects.
+  effects: [EffectEntry];
 }
 
 union Component {
@@ -703,6 +720,12 @@ table IkTarget {
   follows_pointer: bool = false;
   follow_scope:    TargetFollowScope = Anywhere;
   follow_feel:     TargetFollowFeel = Snap;
+  // issue #332 (append-only): the inspector's Follows Rig / World choice.
+  // True pins the target in document space: no bone carries it. False (and
+  // every file written before this field) is Follows Rig, the model default.
+  // Without it a World target came back from .kvk as Follows Rig, so a
+  // planted foot slid with the hips after a round trip.
+  world_space:     bool = false;
 }
 
 
@@ -902,8 +925,8 @@ enum ConstraintKind: ubyte {
   Aim      = 0,
   Copy     = 1,
   Distance = 2,
-  // Authoring-only so far: the runtime reports these rather than solving them,
-  // so a document that uses one is not silently half-posed.
+  // Solved since runtime parity D. Files written before it carry no path
+  // offset, orientation or origin, and read those as their defaults.
   FollowPath = 3,
   Transform  = 4,
 }
@@ -958,6 +981,16 @@ table Constraint {
   has_distance:   bool = false;
   distance_mode:  ubyte = 0;  // 0 = closer, 1 = exactly, 2 = further
   has_mode:       bool = false;
+  // Runtime parity D (append-only): Follow Path. `source_id` names the path
+  // node; `path_offset` is how far along it, 0..1 of its length, and
+  // `orient_to_path` turns the object to the path's direction there.
+  path_offset:    float = 0.0;
+  orient_to_path: bool = true;
+  // Transform: the point on the constrained object the copy lands on, as a
+  // fraction of that object's own box (0,0 top-left, 0.5,0.5 centre). Source
+  // and destination space reuse `source_space` / `dest_space`.
+  origin_x:       float = 0.0;
+  origin_y:       float = 0.0;
 }
 
 // ── issue #111: audio events ─────────────────────────────────────────────────

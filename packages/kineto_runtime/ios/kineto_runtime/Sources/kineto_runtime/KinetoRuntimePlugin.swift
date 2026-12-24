@@ -7,19 +7,28 @@ import UIKit
 public class KinetoRuntimePlugin: NSObject, FlutterPlugin {
     public static func register(with registrar: FlutterPluginRegistrar) {
         registrar.register(
-            KinetoRuntimePlayerFactory(),
+            KinetoRuntimePlayerFactory(assetPath: { key in
+                Bundle.main.path(forResource: registrar.lookupKey(forAsset: key), ofType: nil)
+            }),
             withId: "kineto/runtime_player"
         )
     }
 }
 
 private final class KinetoRuntimePlayerFactory: NSObject, FlutterPlatformViewFactory {
+    /// Where a Flutter asset key lives in the app bundle.
+    private let assetPath: (String) -> String?
+
+    init(assetPath: @escaping (String) -> String?) {
+        self.assetPath = assetPath
+    }
+
     func create(
         withFrame frame: CGRect,
         viewIdentifier viewId: Int64,
         arguments args: Any?
     ) -> FlutterPlatformView {
-        KinetoRuntimePlatformView(frame: frame, arguments: args)
+        KinetoRuntimePlatformView(frame: frame, arguments: args, assetPath: assetPath)
     }
 
     func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
@@ -30,7 +39,7 @@ private final class KinetoRuntimePlayerFactory: NSObject, FlutterPlatformViewFac
 private final class KinetoRuntimePlatformView: NSObject, FlutterPlatformView {
     private let hostView: KinetoRuntimeMetalHostView
 
-    init(frame: CGRect, arguments args: Any?) {
+    init(frame: CGRect, arguments args: Any?, assetPath: @escaping (String) -> String?) {
         let config = KinetoRuntimePlatformView.parseConfig(args)
         hostView = KinetoRuntimeMetalHostView(
             frame: frame,
@@ -38,6 +47,12 @@ private final class KinetoRuntimePlatformView: NSObject, FlutterPlatformView {
             autoplay: config.autoplay
         )
         super.init()
+        if let handle = config.handle,
+           let sounds = (args as? [String: Any])?["sounds"] as? [String: Any] {
+            hostView.attachSounds(
+                KinetoRuntimeSounds(handle: handle, params: sounds, assetPath: assetPath)
+            )
+        }
     }
 
     func view() -> UIView {
@@ -65,6 +80,7 @@ private final class KinetoRuntimeMetalHostView: UIView {
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval?
     private var lastLoggedFailure: String?
+    private var sounds: KinetoRuntimeSounds?
 
     init(frame: CGRect, playerHandle: OpaquePointer?, autoplay: Bool) {
         self.playerHandle = playerHandle
@@ -93,6 +109,9 @@ private final class KinetoRuntimeMetalHostView: UIView {
 
     deinit {
         stopDisplayLink()
+        sounds?.stop()
+        // Released before the player's own reference, which may be the last.
+        sounds = nil
         if let renderSurface {
             kineto_surface_destroy(renderSurface)
         }
@@ -115,10 +134,18 @@ private final class KinetoRuntimeMetalHostView: UIView {
         super.didMoveToWindow()
         if window == nil {
             stopDisplayLink()
+            // The machine stops advancing, so its sounds stop too, as in
+            // KinetoPlayerViewController.
+            sounds?.stop()
         } else {
             ensureSurface()
             startDisplayLink()
         }
+    }
+
+    func attachSounds(_ sounds: KinetoRuntimeSounds?) {
+        self.sounds?.stop()
+        self.sounds = sounds
     }
 
     override func layoutSubviews() {
@@ -192,6 +219,10 @@ private final class KinetoRuntimeMetalHostView: UIView {
                 status: kineto_advance(playerHandle, delta),
                 playerHandle: playerHandle
             )
+            // After the advance, so a sound is never heard for a transition
+            // this frame did not take. A touch's firing, delivered from Dart,
+            // is heard here on the next frame.
+            sounds?.pump()
         }
         logFailureIfNeeded(
             operation: "render",
@@ -235,5 +266,92 @@ private final class KinetoRuntimeMetalHostView: UIView {
     private func showError(_ message: String) {
         errorLabel.text = message
         errorLabel.isHidden = false
+    }
+}
+
+/// `KinetoSounds.toCreationParams()` from Dart, played through the Swift
+/// runtime's own `KinetoAudioDirector` and `KinetoTimelineAudio`, so Flutter
+/// and native iOS hosts sound the same.
+final class KinetoRuntimeSounds {
+    private let player: KinetoPlayer
+    private let director: KinetoAudioDirector
+    private let timeline: KinetoTimelineAudio?
+
+    init?(handle: OpaquePointer, params: [String: Any], assetPath: (String) -> String?) {
+        guard let player = try? KinetoPlayer(retaining: handle) else {
+            return nil
+        }
+        var library = KinetoAudioLibrary()
+        func bindAll(_ key: String, _ bind: (inout KinetoAudioLibrary, String, URL) -> Void) {
+            guard let bindings = params[key] as? [String: Any] else { return }
+            for (name, encoded) in bindings {
+                guard
+                    let encoded = encoded as? [String: Any],
+                    let url = Self.url(for: encoded, assetPath: assetPath)
+                else { continue }
+                bind(&library, name, url)
+            }
+        }
+        bindAll("byEventId") { $0.bind(eventID: $1, to: $2) }
+        bindAll("byName") { $0.bind(name: $1, to: $2) }
+        bindAll("bySourceName") { $0.bind(sourceName: $1, to: $2) }
+
+        self.player = player
+        director = KinetoAudioDirector(player: player, library: library)
+        director.onMiss = { miss in NSLog("KinetoRuntime no sound: \(miss)") }
+        let wantsTimeline = (params["timeline"] as? NSNumber)?.boolValue ?? true
+        timeline = wantsTimeline ? KinetoTimelineAudio(library: library) : nil
+        KinetoAudioSession.activatePlayback()
+    }
+
+    /// Plays what fired since the last frame and converges the soundtrack.
+    func pump() {
+        director.pump(player)
+        director.collectFinished()
+        timeline?.sync(player.activeAudioClips())
+    }
+
+    func stop() {
+        director.stopAll()
+        timeline?.pauseAll()
+    }
+
+    private static func url(for encoded: [String: Any], assetPath: (String) -> String?) -> URL? {
+        switch encoded["kind"] as? String {
+        case "asset":
+            return (encoded["value"] as? String).flatMap(assetPath).map(URL.init(fileURLWithPath:))
+        case "file":
+            return (encoded["value"] as? String).map(URL.init(fileURLWithPath:))
+        case "bytes":
+            guard let data = (encoded["value"] as? FlutterStandardTypedData)?.data else {
+                return nil
+            }
+            let ext = (encoded["extension"] as? String) ?? ""
+            return cached(data, extension: ext)
+        default:
+            return nil
+        }
+    }
+
+    /// Writes bytes to the caches directory once per content and reuses the
+    /// file: AVAudioPlayer plays a URL.
+    private static func cached(_ data: Data, extension ext: String) -> URL? {
+        // FNV-1a: stable across launches, unlike `Hasher`, so the file is reused.
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in data {
+            hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+        }
+        let name = "\(String(hash, radix: 16))-\(data.count)"
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kineto-sounds", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var file = directory.appendingPathComponent(name)
+        if !ext.isEmpty {
+            file.appendPathExtension(ext)
+        }
+        if !FileManager.default.fileExists(atPath: file.path) {
+            guard (try? data.write(to: file)) != nil else { return nil }
+        }
+        return file
     }
 }

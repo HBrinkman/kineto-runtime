@@ -42,6 +42,7 @@ let package = Package(
             // actually emits rather than a hand-written string (issue #111).
             resources: [
                 .copy("Fixtures/pointer_binding.kvk"),
+                .copy("Fixtures/hover.kvk"),
                 .copy("Fixtures/background_half.kvk"),
                 .copy("Fixtures/background_opaque.kvk"),
                 .copy("Fixtures/background_off.kvk"),

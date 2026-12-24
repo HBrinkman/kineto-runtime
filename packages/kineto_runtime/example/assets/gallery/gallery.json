@@ -1,0 +1,44 @@
+[
+  {
+    "file": "motion.kvk",
+    "title": "Motion",
+    "covers": "Easing, gradients, stroke trim, path morph, corner radius",
+    "try": "Compare the four balls: linear, smooth, overshoot and hold. The arc grows while it turns, the circle turns into a diamond."
+  },
+  {
+    "file": "effects.kvk",
+    "title": "Effects",
+    "covers": "Drop and inner shadow, blur, soft mask, multiply, group opacity, even-odd fill",
+    "try": "The stripes stay inside the moving mask and fade at its edge. The two violet squares fade as one: their overlap never shows."
+  },
+  {
+    "file": "text.kvk",
+    "title": "Text",
+    "covers": "Embedded font, weights, kerning, alignment, justify, letter spacing, text on a path",
+    "try": "The justified paragraph breaks at the same words on every platform."
+  },
+  {
+    "file": "rig.kvk",
+    "title": "Rig",
+    "covers": "Bones, IK targets in World and Follows Rig, attached artwork, Follow Path constraint",
+    "try": "The dark foot stays planted while the hips move. The other foot and the hand move with the body. The drone follows the dashed track."
+  },
+  {
+    "file": "button.kvk",
+    "title": "Buttons",
+    "covers": "Tap, hover, toggles, crossfades, two layers, a sound on a transition",
+    "try": "Tap the heart: it turns red and pops. Tap the switch at the same time. With a mouse, hover over the heart."
+  },
+  {
+    "file": "blend.kvk",
+    "title": "Blend",
+    "covers": "Number inputs, 1D and 2D blend, layers, a trigger, slow crossfade",
+    "try": "Drag speed from idle to run. Move the eyes with lookX and lookY. Turn sleepy on, then fire jump."
+  },
+  {
+    "file": "follow.kvk",
+    "title": "Follow",
+    "covers": "A target that follows the pointer, distance constraints",
+    "try": "Drag across the face: the eyes follow. Let go: they look ahead again."
+  }
+]

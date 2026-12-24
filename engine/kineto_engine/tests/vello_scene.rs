@@ -801,7 +801,7 @@ fn reads_a_linear_gradient_fill_instead_of_drawing_nothing() {
             assert_close(stops[0].offset, 0.0, 1e-6);
             assert_eq!(stops[0].color, RenderColor { r: 255, g: 0, b: 0, a: 255 });
             assert_close(stops[1].offset, 1.0, 1e-6);
-            assert_eq!(stops[1].color, RenderColor { r: 0, g: 0, b: 255, a: 255 });
+            assert_eq!(stops[1].color, RenderColor { r: 0, g: 0, b: 255, a: 128 });
             // Normalised to the node's box, the way the editor authors it.
             assert_close(from.0, 0.0, 1e-6);
             assert_close(from.1, 0.5, 1e-6);
@@ -864,6 +864,24 @@ fn a_fill_colour_track_does_not_flatten_a_gradient() {
     ));
 }
 
+/// A stop's own opacity, how an imported SVG fades a gradient out, was
+/// exported and never read.
+#[test]
+fn a_gradient_stop_keeps_its_own_opacity() {
+    let bytes = build_gradient_doc(false);
+    let scene = build_render_scene(
+        format::load(&bytes).expect("document should parse"),
+        &KinetoPlayer::load(bytes.clone())
+            .expect("player should load")
+            .play()
+            .expect("frame should evaluate"),
+    );
+    let [RenderPaint::LinearGradient { stops, .. }] = scene.commands[0].fills.as_slice() else {
+        panic!("expected one linear gradient");
+    };
+    assert_eq!((stops[0].color.a, stops[1].color.a), (255, 128));
+}
+
 fn build_gradient_doc(radial: bool) -> Vec<u8> {
     let mut fbb = flatbuffers::FlatBufferBuilder::with_capacity(4096);
     let red = Color::new(255, 0, 0, 255);
@@ -881,7 +899,7 @@ fn build_gradient_doc(radial: bool) -> Vec<u8> {
         &GradientStopArgs {
             offset: 1.0,
             color: Some(&blue),
-            opacity: 1.0,
+            opacity: 0.5,
         },
     );
     let stops = fbb.create_vector(&[stop0, stop1]);
@@ -1835,17 +1853,20 @@ fn a_disabled_shadow_is_not_drawn() {
     assert!(build_render_scene(document, &frame).commands[0].shadows.is_empty());
 }
 
-/// An inset shadow darkens the shape's interior, which the flat command model
-/// has nowhere to express. Drawing it as an ordinary shadow would put the
-/// darkening on the wrong side, so it is left out.
+/// An inset shadow darkens the shape's interior. Drawing it as an ordinary
+/// shadow would put the darkening on the wrong side, so it travels apart from
+/// the outer shadows and is drawn clipped to the shape (part C,
+/// `tests/render_effects.rs`).
 #[test]
-fn an_inset_shadow_is_left_out_rather_than_drawn_outside() {
+fn an_inset_shadow_is_carried_apart_rather_than_drawn_outside() {
     let bytes = build_shadow_doc(true, true);
     let document = format::load(&bytes).expect("document should parse");
     let mut player = KinetoPlayer::load(bytes.clone()).expect("player should load");
     let frame = player.play().expect("frame should evaluate");
 
-    assert!(build_render_scene(document, &frame).commands[0].shadows.is_empty());
+    let scene = build_render_scene(document, &frame);
+    assert!(scene.commands[0].shadows.is_empty());
+    assert_eq!(scene.commands[0].inner_shadows.len(), 1);
 }
 
 fn build_shadow_doc(enabled: bool, inset: bool) -> Vec<u8> {

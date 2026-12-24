@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 
 use kineto_engine::animation::NodeOverrides;
 use kineto_engine::format;
-use kineto_engine::player::{fold_layer_samples, layer_samples, KinetoPlayer, LayerClock};
-use kineto_engine::state_machine::layers_of;
+use kineto_engine::player::{fold_layer_samples, layer_samples, KinetoPlayer};
+use kineto_engine::state_machine::{layers_of, SmEvalState};
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/body_face_mouth.kvk");
 const POSES: &str = include_str!("../../../test/fixtures/layers/body_face_mouth_poses.txt");
@@ -21,11 +21,11 @@ const TOLERANCE: f64 = 1e-9;
 
 struct PoseCase {
     name: String,
-    clocks: HashMap<String, LayerClock>,
+    clocks: HashMap<String, SmEvalState>,
     disabled: HashSet<String>,
     /// Base-layer state and elapsed seconds, which the runtime evaluates on
     /// the player's own clock rather than through `layer_samples`.
-    base: Option<LayerClock>,
+    base: Option<SmEvalState>,
     expectations: Vec<(String, String, f64)>,
     absences: Vec<(String, String)>,
 }
@@ -53,9 +53,10 @@ fn parse(source: &str) -> Vec<PoseCase> {
             }
             "layer" => {
                 let case = current.as_mut().expect("layer outside a case");
-                let clock = LayerClock {
-                    active_state_id: parts[2].to_string(),
-                    elapsed_seconds: parts[3].parse().expect("elapsed"),
+                let clock = SmEvalState {
+                    active_state_id: Some(parts[2].to_string()),
+                    source_state_elapsed_seconds: parts[3].parse().expect("elapsed"),
+                    ..Default::default()
                 };
                 if parts[1].ends_with("::base") {
                     case.base = Some(clock);
@@ -92,13 +93,13 @@ fn parse(source: &str) -> Vec<PoseCase> {
 fn base_pose(
     document: &format::Document<'_>,
     machine: format::StateMachine<'_>,
-    clock: &LayerClock,
+    clock: &SmEvalState,
 ) -> HashMap<String, NodeOverrides> {
     let animations = document.animations().unwrap_or_default();
     let states = machine.states().unwrap_or_default();
     let Some(state) = states
         .iter()
-        .find(|state| state.id() == clock.active_state_id)
+        .find(|state| Some(state.id()) == clock.active_state_id.as_deref())
     else {
         return HashMap::new();
     };
@@ -107,7 +108,7 @@ fn base_pose(
     };
     let duration = animation.duration() as f64;
     let time = if duration > 0.0 {
-        clock.elapsed_seconds % duration
+        clock.source_state_elapsed_seconds % duration
     } else {
         0.0
     };
@@ -128,10 +129,14 @@ fn shared_pose_table_matches_the_editor() {
 
     for case in &cases {
         let base = case.base.as_ref().expect("every case pins the base layer");
-        let pose = fold_layer_samples(
-            base_pose(&document, machine, base),
-            layer_samples(&document, machine, &case.clocks, &case.disabled),
+        let samples = layer_samples(
+            &document,
+            machine,
+            &case.clocks,
+            &case.disabled,
+            &HashMap::new(),
         );
+        let pose = fold_layer_samples(&document, base_pose(&document, machine, base), samples);
 
         for (node_id, key, expected) in &case.expectations {
             let actual = pose

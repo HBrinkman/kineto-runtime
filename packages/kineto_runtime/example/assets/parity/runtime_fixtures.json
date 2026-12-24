@@ -410,6 +410,141 @@
       "expect": {
         "nodeId": "badgeB"
       }
+    },
+    {
+      "id": "web_pointer_moved_hover",
+      "_comment": "Runtime parity part A: the web loader forwards hover as pointerMoved and a pointer leaving the canvas as pointerEvent('exit'). hover.kvk is written by engine tests/hover.rs: group button holding icon (400..440 x 200..240), Enter/Exit listeners on both.",
+      "asset": "runtimes/swift/KinetoRuntime/Tests/KinetoRuntimeTests/Fixtures/hover.kvk",
+      "platform": "web",
+      "steps": [
+        {
+          "op": "load"
+        },
+        {
+          "op": "pointerMoved",
+          "x": 410.0,
+          "y": 210.0,
+          "expectFired": 2
+        },
+        {
+          "op": "pointerEvent",
+          "event": "exit",
+          "x": 790.0,
+          "y": 590.0,
+          "expectFired": 2
+        },
+        {
+          "op": "pointerEvent",
+          "event": "exit",
+          "x": 790.0,
+          "y": 590.0,
+          "expectFired": 0
+        }
+      ],
+      "expect": {
+        "loads": true
+      }
+    },
+    {
+      "id": "web_introspection_and_playback",
+      "_comment": "Runtime parity part A: stateMachines, machineInputs, animations, selectAnimation, pause/play, mirroring kineto_state_machines, kineto_machine_inputs, kineto_animations, kineto_select_animation, kineto_pause, kineto_play.",
+      "asset": "engine/kineto_engine/tests/fixtures/body_face_mouth.kvk",
+      "platform": "web",
+      "steps": [
+        {
+          "op": "load"
+        },
+        {
+          "op": "expectStateMachines",
+          "expect": [
+            {
+              "id": "sm-character",
+              "name": "Character"
+            }
+          ]
+        },
+        {
+          "op": "expectMachineInputs",
+          "stateMachineId": "sm-character",
+          "expect": [
+            {
+              "id": "input-walking",
+              "name": "isWalking",
+              "kind": "bool",
+              "defaultBool": false,
+              "defaultNumber": 0
+            }
+          ]
+        },
+        {
+          "op": "expectMachineInputs",
+          "stateMachineId": "no-such-machine",
+          "expect": []
+        },
+        {
+          "op": "expectAnimationIds",
+          "expect": [
+            "clip-idle",
+            "clip-walk",
+            "clip-neutral",
+            "clip-happy",
+            "clip-closed",
+            "clip-open"
+          ]
+        },
+        {
+          "op": "expectPlaying",
+          "value": true
+        },
+        {
+          "op": "pause"
+        },
+        {
+          "op": "expectPlaying",
+          "value": false
+        },
+        {
+          "op": "play"
+        },
+        {
+          "op": "expectPlaying",
+          "value": true
+        },
+        {
+          "op": "selectAnimation",
+          "animationId": "clip-walk"
+        },
+        {
+          "op": "selectAnimation",
+          "animationId": "no-such-clip",
+          "expectError": "Unknown animation id \"no-such-clip\""
+        }
+      ],
+      "expect": {
+        "loads": true
+      }
+    },
+    {
+      "id": "web_audio_assets",
+      "asset": "engine/kineto_engine/tests/fixtures/sounds_demo.kvk",
+      "platform": "web",
+      "steps": [
+        {
+          "op": "load"
+        },
+        {
+          "op": "expectAudioAssets",
+          "expect": [
+            {
+              "assetId": "asset-track",
+              "fileName": "success.wav"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "loads": true
+      }
     }
   ]
 }

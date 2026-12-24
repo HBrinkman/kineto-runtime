@@ -84,6 +84,9 @@ jobs:
           fi
           cat build/dist/swift/SHA256SUMS
 
+      - name: Swift consumer (detached prebuilt XCFramework)
+        run: tool/test_swift_consumer.sh --prebuilt-only build/dist/swift/stage
+
       - name: Swift unit tests (XCTest on the runner's iOS simulator)
         run: |
           set -euo pipefail

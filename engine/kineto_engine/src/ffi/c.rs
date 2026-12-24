@@ -552,6 +552,12 @@ pub enum KinetoPointerEvent {
 
 /// Deliver a pointer event at a document point.
 ///
+/// `Down` moves the hover to the point (Exit/Enter as needed) and fires Down;
+/// `Up` fires Up and keeps the hover; `Enter` is the same as a move; `Exit`
+/// means the pointer is gone (a touch lifted, a mouse left the view): every
+/// hovered subject fires Exit, wherever `x`/`y` say. Moves in between go
+/// through `kineto_pointer_moved`.
+///
 /// Whatever listens there drives its input — the host does not need to know
 /// which input, or that there is a state machine at all (issue #74).
 /// `fired_count`, when non-null, receives the number of listeners that fired.
@@ -596,11 +602,16 @@ pub unsafe extern "C" fn kineto_pointer_event(
 
 /// Deliver a pointer *move* — a drag rather than a tap.
 ///
-/// Fires no listeners: the editor has no Move listener, so a move is
-/// continuous input, not a discrete event. It drives whatever reads the
-/// pointer continuously — following targets, extent-dragged bindings,
+/// A move is continuous input, not a discrete event: it drives whatever reads
+/// the pointer continuously — following targets, extent-dragged bindings,
 /// pointer-sourced inputs. Without it a following target only updates on tap,
 /// so "look at my finger" means "look where I last tapped" (issue #111).
+///
+/// It also moves the engine's hover set, so it is the one call that fires
+/// Pointer Enter and Exit listeners as the pointer crosses a subject's edge.
+/// Hosts send it for finger drags *and* for mouse/trackpad hover with no
+/// button down, then `kineto_pointer_event(Exit)` when a touch lifts or the
+/// pointer leaves the view.
 ///
 /// # Safety
 ///
@@ -615,7 +626,7 @@ pub unsafe extern "C" fn kineto_pointer_moved(
         return KinetoStatus::NullPointer;
     };
     match handle.player.pointer_moved(x, y) {
-        Ok(()) => {
+        Ok(_) => {
             handle.set_error("");
             KinetoStatus::Ok
         }

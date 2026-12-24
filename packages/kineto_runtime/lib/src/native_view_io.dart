@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'kineto_player_native.dart';
+import 'kineto_sounds.dart';
 
 const String kinetoRuntimeViewType = 'kineto/runtime_player';
 
@@ -19,14 +20,19 @@ final class KinetoPlayerView extends StatefulWidget {
     required this.player,
     this.autoplay = true,
     this.onPointerEvent,
+    this.sounds,
   });
 
   final KinetoPlayer player;
   final bool autoplay;
 
-  /// With the number of listeners a touch fired. Pump audio from here: a firing
-  /// outside a frame reaches a host only if something asks.
+  /// With the number of listeners a touch fired. Without [sounds], pump audio
+  /// from here: a firing outside a frame reaches a host only if something asks.
   final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
+
+  /// The files to play for the document's sounds, through the platform's own
+  /// audio director. Null plays nothing and leaves every firing to the host.
+  final KinetoSounds? sounds;
 
   @override
   State<KinetoPlayerView> createState() => _KinetoPlayerViewState();
@@ -46,20 +52,31 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
 
   int? _activePointer;
 
+  /// Where the active press started, in document space.
+  Offset? _pressPoint;
+
   Map<String, Object?> _paramsFor(KinetoPlayerView view) => <String, Object?>{
         'handle': _hasNativeView ? view.player.retainForView() : 0,
         'autoplay': view.autoplay,
+        if (view.sounds != null) 'sounds': view.sounds!.toCreationParams(),
       };
 
   @override
   void didUpdateWidget(KinetoPlayerView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.player, widget.player) ||
-        oldWidget.autoplay != widget.autoplay) {
+        oldWidget.autoplay != widget.autoplay ||
+        oldWidget.sounds != widget.sounds) {
       // A new key below makes a new native view, which needs its own reference.
       _creationParams = _paramsFor(widget);
-      _activePointer = null;
+      _abandonPress(oldWidget.player);
     }
+  }
+
+  @override
+  void dispose() {
+    _abandonPress(widget.player);
+    super.dispose();
   }
 
   void _deliver(KinetoPointerEvent kind, PointerEvent event) {
@@ -68,8 +85,27 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
     final size = context.size;
     if (size == null || size.isEmpty) return;
     final point = player.documentPoint(event.localPosition, size);
+    if (kind == KinetoPointerEvent.down) _pressPoint = point;
     final fired = player.pointerEvent(kind, point.dx, point.dy);
     widget.onPointerEvent?.call(kind, fired);
+  }
+
+  /// Ends a press on [player], which can outlive this view: without the up and
+  /// the exit its machine would stay pressed. The host is not told, because
+  /// its widget is being replaced or removed.
+  void _abandonPress(KinetoPlayer player) {
+    final point = _pressPoint;
+    final pressed = _activePointer != null;
+    _activePointer = null;
+    _pressPoint = null;
+    if (!pressed || point == null || player.isDisposed) return;
+    try {
+      player
+        ..pointerEvent(KinetoPointerEvent.up, point.dx, point.dy)
+        ..pointerEvent(KinetoPointerEvent.exit, point.dx, point.dy);
+    } on KinetoRuntimeException catch (error) {
+      debugPrint('Kineto could not end a press: $error');
+    }
   }
 
   void _down(PointerDownEvent event) {
@@ -80,6 +116,17 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
 
   void _move(PointerMoveEvent event) {
     if (event.pointer != _activePointer) return;
+    _moved(event);
+  }
+
+  /// A mouse or stylus over the view with nothing pressed: a move, so Pointer
+  /// Enter/Exit fire without a tap.
+  void _hover(PointerHoverEvent event) {
+    if (_activePointer != null) return;
+    _moved(event);
+  }
+
+  void _moved(PointerEvent event) {
     final player = widget.player;
     final size = context.size;
     if (player.isDisposed || size == null || size.isEmpty) return;
@@ -93,6 +140,21 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
     // A cancelled touch is an up to the machine: leaving a pointer-down listener
     // latched would strand the state.
     _deliver(KinetoPointerEvent.up, event);
+    // A lifted finger is no longer over anything: end the hover so an Enter
+    // effect does not stick. A mouse released inside the view is still over
+    // what it released on, and its hover events go on tracking it.
+    final size = context.size;
+    final insideView = size != null && size.contains(event.localPosition);
+    if (event.kind != PointerDeviceKind.mouse || !insideView) {
+      _deliver(KinetoPointerEvent.exit, event);
+    }
+  }
+
+  /// The mouse left the view. During a drag the pointer stays captured, and
+  /// [_release] ends the hover instead.
+  void _leave(PointerExitEvent event) {
+    if (_activePointer != null) return;
+    _deliver(KinetoPointerEvent.exit, event);
   }
 
   @override
@@ -127,13 +189,18 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
         ),
       );
     }
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: _down,
-      onPointerMove: _move,
-      onPointerUp: _release,
-      onPointerCancel: _release,
-      child: view,
+    return MouseRegion(
+      opaque: false,
+      onExit: _leave,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _down,
+        onPointerMove: _move,
+        onPointerHover: _hover,
+        onPointerUp: _release,
+        onPointerCancel: _release,
+        child: view,
+      ),
     );
   }
 }

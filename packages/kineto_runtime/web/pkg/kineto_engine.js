@@ -12,6 +12,20 @@ export class KinetoWasmPlayer {
         wasm.__wbg_kinetowasmplayer_free(ptr, 0);
     }
     /**
+     * The timeline audio that should be sounding now, as
+     * `{ trackId, assetId, fileName, sourcePosition, volume }` objects —
+     * the selected clip's and every clip an active state plays. Poll it
+     * after each `advance` and converge the page's players onto it.
+     * @returns {Array<any>}
+     */
+    activeAudioClips() {
+        const ret = wasm.kinetowasmplayer_activeAudioClips(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * @param {string} state_machine_id
      * @returns {string | undefined}
      */
@@ -49,6 +63,30 @@ export class KinetoWasmPlayer {
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
+    }
+    /**
+     * The document's animation clips, as `{ id, name, duration }` objects
+     * (seconds). Mirrors `kineto_animations`.
+     * @returns {Array<any>}
+     */
+    animations() {
+        const ret = wasm.kinetowasmplayer_animations(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * Every audio file the document refers to, as `{ assetId, fileName,
+     * duration }` objects. Mirrors `kineto_audio_assets`.
+     * @returns {Array<any>}
+     */
+    audioAssets() {
+        const ret = wasm.kinetowasmplayer_audioAssets(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
     }
     /**
      * The document's sounds, as `{ id, name, sourceName }` objects — how a
@@ -110,6 +148,14 @@ export class KinetoWasmPlayer {
         return v1;
     }
     /**
+     * Whether the timeline is playing (not paused or stopped).
+     * @returns {boolean}
+     */
+    isPlaying() {
+        const ret = wasm.kinetowasmplayer_isPlaying(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @returns {string}
      */
     lastError() {
@@ -123,6 +169,23 @@ export class KinetoWasmPlayer {
         } finally {
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
+    }
+    /**
+     * One machine's inputs, as `{ id, name, kind, defaultBool,
+     * defaultNumber }` objects; `kind` is `"bool"`, `"trigger"` or
+     * `"number"` (the C ABI's 0, 1, 2). Empty for an unknown machine.
+     * Mirrors `kineto_machine_inputs`.
+     * @param {string} state_machine_id
+     * @returns {Array<any>}
+     */
+    machineInputs(state_machine_id) {
+        const ptr0 = passStringToWasm0(state_machine_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.kinetowasmplayer_machineInputs(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
     }
     /**
      * @param {Uint8Array} bytes
@@ -158,6 +221,24 @@ export class KinetoWasmPlayer {
         return ret[0] === 0 ? undefined : ret[1];
     }
     /**
+     * Pause the timeline, leaving the playhead where it is. Mirrors
+     * `kineto_pause`.
+     */
+    pause() {
+        wasm.kinetowasmplayer_pause(this.__wbg_ptr);
+    }
+    /**
+     * Start (or resume) the active animation clip; `advance` only moves the
+     * timeline while playing. A new player is already playing. Mirrors
+     * `kineto_play`.
+     */
+    play() {
+        const ret = wasm.kinetowasmplayer_play(this.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Deliver a pointer event at a document point; returns how many
      * listeners fired (issue #74).
      * @param {string} event
@@ -175,6 +256,25 @@ export class KinetoWasmPlayer {
         return ret[0] >>> 0;
     }
     /**
+     * Deliver a pointer move (a drag, or a mouse hovering with no button
+     * down) at a document point; returns how many Pointer Enter/Exit
+     * listeners fired as the pointer crossed a subject's edge. Send
+     * `pointerEvent("exit", …)` when the pointer leaves the canvas or a
+     * touch lifts, so whatever was hovered fires Exit.
+     * @param {number} x
+     * @param {number} y
+     * @returns {number}
+     */
+    pointerMoved(x, y) {
+        const ret = wasm.kinetowasmplayer_pointerMoved(this.__wbg_ptr, x, y);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * Draws the current frame into the canvas with this element id, fitted
+     * like the device surfaces (see `documentPoint`).
      * @param {string} canvas_id
      */
     renderToCanvas(canvas_id) {
@@ -184,6 +284,40 @@ export class KinetoWasmPlayer {
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
+    }
+    /**
+     * Draws the current frame into `canvas`, for a host whose canvas is not
+     * in the document by id (a Flutter platform view, an offscreen canvas
+     * element).
+     * @param {HTMLCanvasElement} canvas
+     */
+    renderToCanvasElement(canvas) {
+        const ret = wasm.kinetowasmplayer_renderToCanvasElement(this.__wbg_ptr, canvas);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Make `animationId` the active clip, rewinding to its start. An unknown
+     * id throws and leaves the current clip playing, as `kineto_select_animation`
+     * returns `InvalidArgument`.
+     * @param {string} animation_id
+     */
+    selectAnimation(animation_id) {
+        const ptr0 = passStringToWasm0(animation_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.kinetowasmplayer_selectAnimation(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Test hook: blur with the sampled gaussian (what a browser without
+     * `CanvasRenderingContext2D.filter` gets) even where `filter` exists.
+     * @param {boolean} enabled
+     */
+    setBlurFallback(enabled) {
+        wasm.kinetowasmplayer_setBlurFallback(this.__wbg_ptr, enabled);
     }
     /**
      * @param {string} state_machine_id
@@ -230,6 +364,18 @@ export class KinetoWasmPlayer {
         }
     }
     /**
+     * The document's state machines, as `{ id, name }` objects. Mirrors
+     * `kineto_state_machines`.
+     * @returns {Array<any>}
+     */
+    stateMachines() {
+        const ret = wasm.kinetowasmplayer_stateMachines(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
      * Take the sounds fired since the last call, as an array of event ids
      * (issue #111).
      *
@@ -258,6 +404,13 @@ if (Symbol.dispose) KinetoWasmPlayer.prototype[Symbol.dispose] = KinetoWasmPlaye
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg___wbindgen_debug_string_0accd80f45e5faa2: function(arg0, arg1) {
+            const ret = debugString(arg1);
+            const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
+        },
         __wbg___wbindgen_is_undefined_67b456be8673d3d7: function(arg0) {
             const ret = arg0 === undefined;
             return ret;
@@ -265,33 +418,48 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_1506f2235d1bdba0: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_beginPath_1da975fa79b7c1b9: function(arg0) {
-            arg0.beginPath();
-        },
-        __wbg_bezierCurveTo_db8436369e181c44: function(arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
+        __wbg_addColorStop_327b92fde5be2a67: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            arg0.addColorStop(arg1, getStringFromWasm0(arg2, arg3));
+        }, arguments); },
+        __wbg_bezierCurveTo_5b147126ca54baac: function(arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
             arg0.bezierCurveTo(arg1, arg2, arg3, arg4, arg5, arg6);
         },
         __wbg_clearRect_c6c4586d143d768c: function(arg0, arg1, arg2, arg3, arg4) {
             arg0.clearRect(arg1, arg2, arg3, arg4);
         },
-        __wbg_clip_512aa0849d54e0d5: function(arg0) {
-            arg0.clip();
+        __wbg_clip_476b4166f9f3a40c: function(arg0, arg1, arg2) {
+            arg0.clip(arg1, __wbindgen_enum_CanvasWindingRule[arg2]);
         },
-        __wbg_closePath_6a67796205fda3c8: function(arg0) {
+        __wbg_closePath_feb6248b93c722e2: function(arg0) {
             arg0.closePath();
         },
+        __wbg_createElement_c3c16a9aa7f5cc74: function() { return handleError(function (arg0, arg1, arg2) {
+            const ret = arg0.createElement(getStringFromWasm0(arg1, arg2));
+            return ret;
+        }, arguments); },
+        __wbg_createLinearGradient_420cb52eeee8a7b5: function(arg0, arg1, arg2, arg3, arg4) {
+            const ret = arg0.createLinearGradient(arg1, arg2, arg3, arg4);
+            return ret;
+        },
+        __wbg_createRadialGradient_50fd152eec9510d1: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
+            const ret = arg0.createRadialGradient(arg1, arg2, arg3, arg4, arg5, arg6);
+            return ret;
+        }, arguments); },
         __wbg_document_aceb08cd6489baf5: function(arg0) {
             const ret = arg0.document;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
-        __wbg_ellipse_3fbf05a162a6d8bd: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
-            arg0.ellipse(arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+        __wbg_drawImage_32f6ef2b99e34e96: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5) {
+            arg0.drawImage(arg1, arg2, arg3, arg4, arg5);
+        }, arguments); },
+        __wbg_drawImage_f2104e9f31510175: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            arg0.drawImage(arg1, arg2, arg3);
         }, arguments); },
         __wbg_fillRect_3916c35e6834cd1b: function(arg0, arg1, arg2, arg3, arg4) {
             arg0.fillRect(arg1, arg2, arg3, arg4);
         },
-        __wbg_fill_e9ef1c011f58f948: function(arg0) {
-            arg0.fill();
+        __wbg_fill_c9c11f01a0e93b26: function(arg0, arg1, arg2) {
+            arg0.fill(arg1, __wbindgen_enum_CanvasWindingRule[arg2]);
         },
         __wbg_getContext_469d34698d869fc1: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = arg0.getContext(getStringFromWasm0(arg1, arg2));
@@ -301,6 +469,10 @@ function __wbg_get_imports() {
             const ret = arg0.getElementById(getStringFromWasm0(arg1, arg2));
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
+        __wbg_has_73740b27f436fed3: function() { return handleError(function (arg0, arg1) {
+            const ret = Reflect.has(arg0, arg1);
+            return ret;
+        }, arguments); },
         __wbg_height_ef5b5950872773b5: function(arg0) {
             const ret = arg0.height;
             return ret;
@@ -335,9 +507,16 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_moveTo_3356d453f2b376d1: function(arg0, arg1, arg2) {
+        __wbg_lineTo_9063aa62d7ac88af: function(arg0, arg1, arg2) {
+            arg0.lineTo(arg1, arg2);
+        },
+        __wbg_moveTo_2e46162f2f725c65: function(arg0, arg1, arg2) {
             arg0.moveTo(arg1, arg2);
         },
+        __wbg_new_636c1ab4af83bb29: function() { return handleError(function () {
+            const ret = new Path2D();
+            return ret;
+        }, arguments); },
         __wbg_new_ce1ab61c1c2b300d: function() {
             const ret = new Object();
             return ret;
@@ -346,24 +525,32 @@ function __wbg_get_imports() {
             const ret = new Array();
             return ret;
         },
+        __wbg_new_with_u8_clamped_array_and_sh_e3609225f4ad3a74: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            const ret = new ImageData(getClampedArrayU8FromWasm0(arg0, arg1), arg2 >>> 0, arg3 >>> 0);
+            return ret;
+        }, arguments); },
+        __wbg_ownerDocument_3382cef744616ba1: function(arg0) {
+            const ret = arg0.ownerDocument;
+            return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        },
         __wbg_push_a6822215aa43e71c: function(arg0, arg1) {
             const ret = arg0.push(arg1);
             return ret;
         },
-        __wbg_rect_72dd146afd51fd1d: function(arg0, arg1, arg2, arg3, arg4) {
-            arg0.rect(arg1, arg2, arg3, arg4);
+        __wbg_putImageData_9118a61bc5ed588d: function() { return handleError(function (arg0, arg1, arg2, arg3) {
+            arg0.putImageData(arg1, arg2, arg3);
+        }, arguments); },
+        __wbg_quadraticCurveTo_a14b2502c76ad193: function(arg0, arg1, arg2, arg3, arg4) {
+            arg0.quadraticCurveTo(arg1, arg2, arg3, arg4);
         },
         __wbg_restore_35d33f272777a212: function(arg0) {
             arg0.restore();
         },
-        __wbg_rotate_404ece42a9f2263d: function() { return handleError(function (arg0, arg1) {
-            arg0.rotate(arg1);
-        }, arguments); },
         __wbg_save_e8d837ef098cd6fc: function(arg0) {
             arg0.save();
         },
-        __wbg_scale_28884a905dff3c86: function() { return handleError(function (arg0, arg1, arg2) {
-            arg0.scale(arg1, arg2);
+        __wbg_setLineDash_df865b04e5ed4790: function() { return handleError(function (arg0, arg1) {
+            arg0.setLineDash(arg1);
         }, arguments); },
         __wbg_setTransform_a492a4c5445a583a: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
             arg0.setTransform(arg1, arg2, arg3, arg4, arg5, arg6);
@@ -372,17 +559,50 @@ function __wbg_get_imports() {
             const ret = Reflect.set(arg0, arg1, arg2);
             return ret;
         }, arguments); },
+        __wbg_set_fillStyle_ad834564981122a6: function(arg0, arg1) {
+            arg0.fillStyle = arg1;
+        },
         __wbg_set_fillStyle_e96ce0e2e6d0bd13: function(arg0, arg1, arg2) {
             arg0.fillStyle = getStringFromWasm0(arg1, arg2);
+        },
+        __wbg_set_filter_307bd6f64d4aba17: function(arg0, arg1, arg2) {
+            arg0.filter = getStringFromWasm0(arg1, arg2);
         },
         __wbg_set_globalAlpha_8ed66eb71dbee04d: function(arg0, arg1) {
             arg0.globalAlpha = arg1;
         },
+        __wbg_set_globalCompositeOperation_3d2942855a9022d0: function() { return handleError(function (arg0, arg1, arg2) {
+            arg0.globalCompositeOperation = getStringFromWasm0(arg1, arg2);
+        }, arguments); },
         __wbg_set_height_0739170de8653cc4: function(arg0, arg1) {
             arg0.height = arg1 >>> 0;
         },
+        __wbg_set_lineCap_4709bda4f8626b19: function(arg0, arg1, arg2) {
+            arg0.lineCap = getStringFromWasm0(arg1, arg2);
+        },
+        __wbg_set_lineDashOffset_17a875a4f4e20410: function(arg0, arg1) {
+            arg0.lineDashOffset = arg1;
+        },
+        __wbg_set_lineJoin_744e56539068f9d5: function(arg0, arg1, arg2) {
+            arg0.lineJoin = getStringFromWasm0(arg1, arg2);
+        },
         __wbg_set_lineWidth_57a9e0b365e06eba: function(arg0, arg1) {
             arg0.lineWidth = arg1;
+        },
+        __wbg_set_miterLimit_bd186087df6204cc: function(arg0, arg1) {
+            arg0.miterLimit = arg1;
+        },
+        __wbg_set_shadowBlur_9a876dbc0f0e0e7d: function(arg0, arg1) {
+            arg0.shadowBlur = arg1;
+        },
+        __wbg_set_shadowColor_1b8fb4690ca58666: function(arg0, arg1, arg2) {
+            arg0.shadowColor = getStringFromWasm0(arg1, arg2);
+        },
+        __wbg_set_shadowOffsetX_d2689cb0ee49a06f: function(arg0, arg1) {
+            arg0.shadowOffsetX = arg1;
+        },
+        __wbg_set_shadowOffsetY_21d7b928ae23beec: function(arg0, arg1) {
+            arg0.shadowOffsetY = arg1;
         },
         __wbg_set_strokeStyle_f44ddd692cbef122: function(arg0, arg1, arg2) {
             arg0.strokeStyle = getStringFromWasm0(arg1, arg2);
@@ -406,17 +626,19 @@ function __wbg_get_imports() {
             const ret = typeof window === 'undefined' ? null : window;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
         },
-        __wbg_stroke_298b6b02ba692298: function(arg0) {
-            arg0.stroke();
+        __wbg_stroke_be7345d50160922c: function(arg0, arg1) {
+            arg0.stroke(arg1);
         },
-        __wbg_translate_2ae35da53e449a37: function() { return handleError(function (arg0, arg1, arg2) {
-            arg0.translate(arg1, arg2);
-        }, arguments); },
         __wbg_width_796e38875beab5e6: function(arg0) {
             const ret = arg0.width;
             return ret;
         },
-        __wbindgen_cast_0000000000000001: function(arg0, arg1) {
+        __wbindgen_cast_0000000000000001: function(arg0) {
+            // Cast intrinsic for `F64 -> Externref`.
+            const ret = arg0;
+            return ret;
+        },
+        __wbindgen_cast_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
@@ -437,6 +659,7 @@ function __wbg_get_imports() {
     };
 }
 
+const __wbindgen_enum_CanvasWindingRule = ["nonzero", "evenodd"];
 const KinetoWasmPlayerFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_kinetowasmplayer_free(ptr, 1));
@@ -447,6 +670,71 @@ function addToExternrefTable0(obj) {
     return idx;
 }
 
+function debugString(val) {
+    // primitive types
+    const type = typeof val;
+    if (type == 'number' || type == 'boolean' || val == null) {
+        return  `${val}`;
+    }
+    if (type == 'string') {
+        return `"${val}"`;
+    }
+    if (type == 'symbol') {
+        const description = val.description;
+        if (description == null) {
+            return 'Symbol';
+        } else {
+            return `Symbol(${description})`;
+        }
+    }
+    if (type == 'function') {
+        const name = val.name;
+        if (typeof name == 'string' && name.length > 0) {
+            return `Function(${name})`;
+        } else {
+            return 'Function';
+        }
+    }
+    // objects
+    if (Array.isArray(val)) {
+        const length = val.length;
+        let debug = '[';
+        if (length > 0) {
+            debug += debugString(val[0]);
+        }
+        for(let i = 1; i < length; i++) {
+            debug += ', ' + debugString(val[i]);
+        }
+        debug += ']';
+        return debug;
+    }
+    // Test for built-in
+    const builtInMatches = /\[object ([^\]]+)\]/.exec(toString.call(val));
+    let className;
+    if (builtInMatches && builtInMatches.length > 1) {
+        className = builtInMatches[1];
+    } else {
+        // Failed to match the standard '[object ClassName]'
+        return toString.call(val);
+    }
+    if (className == 'Object') {
+        // we're a user defined class or Object
+        // JSON.stringify avoids problems with cycles, and is generally much
+        // easier than looping through ownProperties of `val`.
+        try {
+            return 'Object(' + JSON.stringify(val) + ')';
+        } catch (_) {
+            return 'Object';
+        }
+    }
+    // errors
+    if (val instanceof Error) {
+        return `${val.name}: ${val.message}\n${val.stack}`;
+    }
+    // TODO we could test for more things here, like `Set`s and `Map`s.
+    return className;
+}
+
 function getArrayF64FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
@@ -455,6 +743,19 @@ function getArrayF64FromWasm0(ptr, len) {
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+
+function getClampedArrayU8FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint8ClampedArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+
+let cachedDataViewMemory0 = null;
+function getDataViewMemory0() {
+    if (cachedDataViewMemory0 === null || cachedDataViewMemory0.buffer.detached === true || (cachedDataViewMemory0.buffer.detached === undefined && cachedDataViewMemory0.buffer !== wasm.memory.buffer)) {
+        cachedDataViewMemory0 = new DataView(wasm.memory.buffer);
+    }
+    return cachedDataViewMemory0;
 }
 
 let cachedFloat64ArrayMemory0 = null;
@@ -475,6 +776,14 @@ function getUint8ArrayMemory0() {
         cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
     }
     return cachedUint8ArrayMemory0;
+}
+
+let cachedUint8ClampedArrayMemory0 = null;
+function getUint8ClampedArrayMemory0() {
+    if (cachedUint8ClampedArrayMemory0 === null || cachedUint8ClampedArrayMemory0.byteLength === 0) {
+        cachedUint8ClampedArrayMemory0 = new Uint8ClampedArray(wasm.memory.buffer);
+    }
+    return cachedUint8ClampedArrayMemory0;
 }
 
 function handleError(f, args) {
@@ -574,8 +883,10 @@ function __wbg_finalize_init(instance, module) {
     wasmInstance = instance;
     wasm = instance.exports;
     wasmModule = module;
+    cachedDataViewMemory0 = null;
     cachedFloat64ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
+    cachedUint8ClampedArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;
 }

@@ -42,10 +42,13 @@ impl TransitionManager {
         transition: format::SMTransition<'_>,
         input_values: &super::evaluator::SmInputValues,
         dt: f64,
+        (source_speed, destination_speed): (f64, f64),
     ) -> (SmEvalState, super::evaluator::SmInputValues) {
         let elapsed = state.transition_elapsed_seconds + dt;
-        let destination_elapsed = state.destination_state_elapsed_seconds + dt;
-        let source_elapsed = state.source_state_elapsed_seconds + dt;
+        // Progress is wall-clock; only clip time follows each state's speed.
+        let destination_elapsed =
+            state.destination_state_elapsed_seconds + dt * destination_speed;
+        let source_elapsed = state.source_state_elapsed_seconds + dt * source_speed;
 
         if elapsed >= transition.duration_seconds() as f64 {
             return (

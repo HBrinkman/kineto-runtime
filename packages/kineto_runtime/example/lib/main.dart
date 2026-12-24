@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:kineto_runtime/kineto_runtime.dart';
 
+import 'gallery.dart';
+
 void main() => runApp(const KinetoRuntimeExampleApp());
 
 class KinetoRuntimeExampleApp extends StatelessWidget {
@@ -10,7 +12,10 @@ class KinetoRuntimeExampleApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return const MaterialApp(
       title: 'kineto_runtime example',
-      home: SceneViewerPage(),
+      // `--dart-define=KINETO_ASSET=…` opens one document instead.
+      home: bool.hasEnvironment('KINETO_ASSET')
+          ? SceneViewerPage()
+          : GalleryPage(),
     );
   }
 }

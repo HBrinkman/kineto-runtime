@@ -144,7 +144,16 @@ pub fn evaluate_skeletal(
     chains: &[RuntimeIkChain],
     targets: &[RuntimeIkTarget],
 ) -> HashMap<String, Matrix4> {
-    let initial_fk = solve_fk(bones);
+    evaluate_skeletal_from_fk(bones, chains, targets, solve_fk(bones))
+}
+
+/// Reuse the unsolved pose when the player already evaluated it for targets.
+pub(crate) fn evaluate_skeletal_from_fk(
+    bones: &[RuntimeBone],
+    chains: &[RuntimeIkChain],
+    targets: &[RuntimeIkTarget],
+    initial_fk: HashMap<String, Matrix4>,
+) -> HashMap<String, Matrix4> {
     if chains.is_empty() {
         return initial_fk;
     }
@@ -314,9 +323,10 @@ fn solve_two_bone(
     // rule: an authored direction wins, and 0 falls back to reading the rest
     // pose — which the caller has already done.
     let root_world_rot = dy.atan2(dx) - std::f64::consts::PI / 2.0 - bend_sign * alpha;
+    // The rotation is already relative to the bone's local +Y axis.
     let mid = Point2 {
-        x: root.x + l1 * (-(root_world_rot + std::f64::consts::PI / 2.0).sin()),
-        y: root.y + l1 * (root_world_rot + std::f64::consts::PI / 2.0).cos(),
+        x: root.x - l1 * root_world_rot.sin(),
+        y: root.y + l1 * root_world_rot.cos(),
     };
     let dir2 = normalize(sub(target, mid));
     vec![root, mid, add(mid, scale(dir2, l2))]

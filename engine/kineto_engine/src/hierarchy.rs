@@ -83,6 +83,20 @@ pub fn node_affine(node: format::Node<'_>, overrides: Option<&NodeOverrides>) ->
         0.0,
         0.0,
     ];
+    // Skew is track-only (no static field in the schema) and sits between
+    // rotation and scale, as `render::skew_affine` documents.
+    let skew_x = scalar("skewX", 0.0);
+    let skew_y = scalar("skewY", 0.0);
+    let rotate_scale = if skew_x != 0.0 || skew_y != 0.0 {
+        let rotate: Affine = [cos, sin, -sin, cos, 0.0, 0.0];
+        let scale: Affine = [scale_x, 0.0, 0.0, scale_y, 0.0, 0.0];
+        multiply(
+            multiply(rotate, crate::render::skew_affine(skew_x, skew_y)),
+            scale,
+        )
+    } else {
+        rotate_scale
+    };
     let to_anchor: Affine = [1.0, 0.0, 0.0, 1.0, x + anchor_x, y + anchor_y];
     let from_anchor: Affine = [1.0, 0.0, 0.0, 1.0, -anchor_x, -anchor_y];
     multiply(multiply(to_anchor, rotate_scale), from_anchor)

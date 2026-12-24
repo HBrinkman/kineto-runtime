@@ -1,9 +1,11 @@
 # Kineto Runtime Example
 
-Minimal Flutter sample for the Kineto runtime package.
+Flutter gallery for the Kineto runtime package: a picker over `assets/gallery/`,
+the player, a control for each state machine input, sounds from
+`assets/sounds/`, and a log of states and listeners (`lib/gallery.dart`).
 
-The app loads `assets/sample.kvk` through `KinetoPlayer.loadAsset` and mounts it
-with `KinetoPlayer.asWidget()`.
+`flutter run --dart-define=KINETO_ASSET=assets/sample.kvk` opens one document
+with the runtime's diagnostics instead.
 
 Current platform behavior:
 

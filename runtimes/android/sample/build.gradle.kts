@@ -2,6 +2,17 @@ plugins {
     id("com.android.application")
 }
 
+// The gallery documents and the sounds they name, shared with the other
+// platforms' examples. A `.kvk` carries no audio, so a host ships the files.
+val exampleAssets = rootDir.resolve("../../packages/kineto_runtime/example/assets")
+val galleryAssetsDir = layout.buildDirectory.dir("generated/galleryAssets")
+val copyGalleryAssets = tasks.register<Sync>("copyGalleryAssets") {
+    from(exampleAssets) {
+        include("gallery/**", "sounds/**")
+    }
+    into(galleryAssetsDir)
+}
+
 android {
     namespace = "app.kineto.sample"
     compileSdk = 36
@@ -24,8 +35,13 @@ android {
         getByName("main") {
             // Documents the editor exported, read as any host would ship them.
             assets.srcDir(rootDir.resolve("../../engine/kineto_engine/tests/fixtures"))
+            assets.srcDir(galleryAssetsDir.get().asFile)
         }
     }
+}
+
+tasks.named("preBuild") {
+    dependsOn(copyGalleryAssets)
 }
 
 kotlin {

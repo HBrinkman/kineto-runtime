@@ -70,6 +70,24 @@ jobs:
           npx playwright install --with-deps chromium
           node examples/web/smoke.mjs
 
+      - name: Web opacity regression (headless Chromium)
+        working-directory: runtimes/web
+        run: npm run test:opacity
+
+      - name: Web IK carrier conformance
+        working-directory: runtimes/web
+        run: npm run test:ik-carrier
+
+      - name: Web pixels and canvas opacity (headless Chromium)
+        working-directory: runtimes/web
+        run: |
+          npm run test:pixels
+          npm run test:canvas-opacity
+
+      - name: Flutter web gallery (headless Chromium smoke)
+        working-directory: runtimes/web
+        run: npm run test:flutter-web-smoke
+
       - name: Tree unchanged by the checks
         run: |
           git status --porcelain --untracked-files=no

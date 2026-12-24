@@ -2,11 +2,15 @@ package app.kineto.sample
 
 import android.app.Activity
 import android.os.Bundle
+import android.util.Log
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.kineto.runtime.KinetoAudioDirector
+import app.kineto.runtime.KinetoAudioLibrary
 import app.kineto.runtime.KinetoPlayer
 import app.kineto.runtime.KinetoPlayerView
 import app.kineto.runtime.KinetoRuntimeException
+import app.kineto.runtime.KinetoTimelineAudio
 import java.io.IOException
 
 /**
@@ -39,9 +43,10 @@ class MainActivity : Activity() {
 
     private fun load(asset: String) {
         try {
-            player = KinetoPlayer.loadAsset(this, asset)
-            playerView.player = player
-            status.text = asset
+            val loaded = KinetoPlayer.loadAsset(this, asset)
+            player = loaded
+            playerView.player = loaded
+            status.text = asset + attachSounds(loaded)
         } catch (error: KinetoRuntimeException) {
             status.text = "Unable to load $asset: ${error.message}"
         } catch (error: IOException) {
@@ -49,7 +54,28 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Plays the document's sounds from the files this app ships under
+     * `assets/sounds`, matched by file name the way the iOS reference app matches
+     * them. Returns a status suffix naming any sound left without a file.
+     */
+    private fun attachSounds(loaded: KinetoPlayer): String {
+        val library = KinetoAudioLibrary()
+        library.bindAssetDirectory(this, SOUNDS_DIR)
+        val director = KinetoAudioDirector(this, loaded, library).apply {
+            onMiss = { miss -> Log.w(TAG, "No sound: $miss") }
+        }
+        playerView.audio = director
+        playerView.timelineAudio = KinetoTimelineAudio(this, library).apply {
+            onMissingFile = { clip -> Log.w(TAG, "No file for timeline clip ${clip.fileName}") }
+        }
+        val missing = loaded.audioEvents().filter { library.sourceFor(it) == null }
+        return if (missing.isEmpty()) "" else " (no file for ${missing.joinToString { it.name }})"
+    }
+
     override fun onDestroy() {
+        playerView.audio = null
+        playerView.timelineAudio = null
         playerView.player = null
         player?.close()
         player = null
@@ -59,6 +85,8 @@ class MainActivity : Activity() {
     companion object {
         const val EXTRA_ASSET = "asset"
         const val DEFAULT_ASSET = "sounds_demo.kvk"
+        private const val SOUNDS_DIR = "sounds"
+        private const val TAG = "KinetoSample"
         private const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         private const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
     }

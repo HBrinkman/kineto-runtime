@@ -44,7 +44,11 @@ class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeab
         return result
     }
 
-    /** A drag rather than a tap: fires no listeners, drives what follows the pointer. */
+    /**
+     * A drag, or a mouse/stylus hovering: drives what follows the pointer and fires
+     * Pointer Enter/Exit listeners as it crosses a subject's edge. Send
+     * [PointerEvent.EXIT] when a touch lifts or the pointer leaves the view.
+     */
     @Synchronized
     fun pointerMoved(x: Double, y: Double) {
         checkStatus(KinetoRuntimeJni.nativePointerMoved(openHandle(), x, y))

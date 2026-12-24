@@ -3,15 +3,15 @@ use wasm_bindgen::JsCast;
 
 use crate::hierarchy::{multiply, Affine};
 use crate::player::KinetoPlayer;
-use crate::render::{
-    build_render_scene, fit_transform, RenderColor, RenderCommand, RenderPathContour, RenderScene,
-    RenderShape, RenderTransform,
-};
+use crate::render::{build_render_scene, fit_transform, RenderCommand, RenderScene, RenderShape};
+
+mod canvas;
 
 #[wasm_bindgen]
 pub struct KinetoWasmPlayer {
     player: KinetoPlayer,
     last_error: String,
+    canvas_cache: canvas::CanvasCache,
 }
 
 #[wasm_bindgen]
@@ -24,6 +24,7 @@ impl KinetoWasmPlayer {
                 Ok(KinetoWasmPlayer {
                     player,
                     last_error: String::new(),
+                    canvas_cache: canvas::CanvasCache::default(),
                 })
             }
             Err(error) => Err(js_error(error)),
@@ -90,6 +91,25 @@ impl KinetoWasmPlayer {
         }
     }
 
+    /// Deliver a pointer move (a drag, or a mouse hovering with no button
+    /// down) at a document point; returns how many Pointer Enter/Exit
+    /// listeners fired as the pointer crossed a subject's edge. Send
+    /// `pointerEvent("exit", …)` when the pointer leaves the canvas or a
+    /// touch lifts, so whatever was hovered fires Exit.
+    #[wasm_bindgen(js_name = pointerMoved)]
+    pub fn pointer_moved(&mut self, x: f64, y: f64) -> Result<usize, JsValue> {
+        match self.player.pointer_moved(x, y) {
+            Ok(fired) => {
+                self.last_error.clear();
+                Ok(fired.len())
+            }
+            Err(error) => {
+                self.last_error = error.to_string();
+                Err(JsValue::from_str(&self.last_error))
+            }
+        }
+    }
+
     /// Take the sounds fired since the last call, as an array of event ids
     /// (issue #111).
     ///
@@ -104,6 +124,33 @@ impl KinetoWasmPlayer {
             array.push(&JsValue::from_str(&id));
         }
         array
+    }
+
+    /// The timeline audio that should be sounding now, as
+    /// `{ trackId, assetId, fileName, sourcePosition, volume }` objects —
+    /// the selected clip's and every clip an active state plays. Poll it
+    /// after each `advance` and converge the page's players onto it.
+    #[wasm_bindgen(js_name = activeAudioClips)]
+    pub fn active_audio_clips(&self) -> Result<js_sys::Array, JsValue> {
+        let clips = self
+            .player
+            .active_audio_clips()
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let array = js_sys::Array::new();
+        for (track_id, asset_id, file_name, position, volume) in clips {
+            let entry = js_sys::Object::new();
+            for (key, value) in [
+                ("trackId", JsValue::from_str(&track_id)),
+                ("assetId", JsValue::from_str(&asset_id)),
+                ("fileName", JsValue::from_str(&file_name)),
+                ("sourcePosition", JsValue::from_f64(position)),
+                ("volume", JsValue::from_f64(volume)),
+            ] {
+                let _ = js_sys::Reflect::set(&entry, &JsValue::from_str(key), &value);
+            }
+            array.push(&entry);
+        }
+        Ok(array)
     }
 
     /// The document's sounds, as `{ id, name, sourceName }` objects — how a
@@ -251,17 +298,174 @@ impl KinetoWasmPlayer {
             .map(|target| target.node_id)
     }
 
+    /// Draws the current frame into the canvas with this element id, fitted
+    /// like the device surfaces (see `documentPoint`).
     #[wasm_bindgen(js_name = renderToCanvas)]
     pub fn render_to_canvas(&mut self, canvas_id: &str) -> Result<(), JsValue> {
+        let canvas = canvas_by_id(canvas_id).map_err(|error| {
+            self.last_error = error;
+            JsValue::from_str(&self.last_error)
+        })?;
+        self.render_to_canvas_element(&canvas)
+    }
+
+    /// Draws the current frame into `canvas`, for a host whose canvas is not
+    /// in the document by id (a Flutter platform view, an offscreen canvas
+    /// element).
+    #[wasm_bindgen(js_name = renderToCanvasElement)]
+    pub fn render_to_canvas_element(
+        &mut self,
+        canvas: &web_sys::HtmlCanvasElement,
+    ) -> Result<(), JsValue> {
         let frame = self.player.current_frame().map_err(js_error)?;
         let document = self.player.document().map_err(js_error)?;
         let scene = build_render_scene(document, &frame);
-        render_scene_to_canvas(canvas_id, &scene).map_err(|error| {
+        render_scene_to_canvas(canvas, &scene, &mut self.canvas_cache).map_err(|error| {
             self.last_error = error;
             JsValue::from_str(&self.last_error)
         })?;
         self.last_error.clear();
         Ok(())
+    }
+
+    /// Test hook: blur with the sampled gaussian (what a browser without
+    /// `CanvasRenderingContext2D.filter` gets) even where `filter` exists.
+    #[wasm_bindgen(js_name = setBlurFallback)]
+    pub fn set_blur_fallback(&mut self, enabled: bool) {
+        self.canvas_cache.force_blur_fallback = enabled;
+    }
+
+    /// Start (or resume) the active animation clip; `advance` only moves the
+    /// timeline while playing. A new player is already playing. Mirrors
+    /// `kineto_play`.
+    pub fn play(&mut self) -> Result<(), JsValue> {
+        match self.player.play() {
+            Ok(_) => {
+                self.last_error.clear();
+                Ok(())
+            }
+            Err(error) => {
+                self.last_error = error.to_string();
+                Err(js_error(error))
+            }
+        }
+    }
+
+    /// Pause the timeline, leaving the playhead where it is. Mirrors
+    /// `kineto_pause`.
+    pub fn pause(&mut self) {
+        self.player.pause();
+        self.last_error.clear();
+    }
+
+    /// Whether the timeline is playing (not paused or stopped).
+    #[wasm_bindgen(js_name = isPlaying)]
+    pub fn is_playing(&self) -> bool {
+        self.player.play_state() == crate::player::PlayState::Playing
+    }
+
+    /// Make `animationId` the active clip, rewinding to its start. An unknown
+    /// id throws and leaves the current clip playing, as `kineto_select_animation`
+    /// returns `InvalidArgument`.
+    #[wasm_bindgen(js_name = selectAnimation)]
+    pub fn select_animation(&mut self, animation_id: &str) -> Result<(), JsValue> {
+        let known = self
+            .player
+            .animations()
+            .map(|clips| clips.iter().any(|(id, _, _)| id == animation_id))
+            .unwrap_or(false);
+        if !known {
+            self.last_error = format!("Unknown animation id \"{animation_id}\"");
+            return Err(JsValue::from_str(&self.last_error));
+        }
+        match self.player.select_animation(animation_id) {
+            Ok(()) => {
+                self.last_error.clear();
+                Ok(())
+            }
+            Err(error) => {
+                self.last_error = error.to_string();
+                Err(js_error(error))
+            }
+        }
+    }
+
+    /// The document's animation clips, as `{ id, name, duration }` objects
+    /// (seconds). Mirrors `kineto_animations`.
+    pub fn animations(&self) -> Result<js_sys::Array, JsValue> {
+        let clips = self.player.animations().map_err(js_error)?;
+        Ok(clips
+            .into_iter()
+            .map(|(id, name, duration)| {
+                js_object(&[
+                    ("id", JsValue::from_str(&id)),
+                    ("name", JsValue::from_str(&name)),
+                    ("duration", JsValue::from_f64(duration)),
+                ])
+            })
+            .collect())
+    }
+
+    /// The document's state machines, as `{ id, name }` objects. Mirrors
+    /// `kineto_state_machines`.
+    #[wasm_bindgen(js_name = stateMachines)]
+    pub fn state_machines(&self) -> Result<js_sys::Array, JsValue> {
+        let machines = self.player.state_machines().map_err(js_error)?;
+        Ok(machines
+            .into_iter()
+            .map(|(id, name)| {
+                js_object(&[
+                    ("id", JsValue::from_str(&id)),
+                    ("name", JsValue::from_str(&name)),
+                ])
+            })
+            .collect())
+    }
+
+    /// One machine's inputs, as `{ id, name, kind, defaultBool,
+    /// defaultNumber }` objects; `kind` is `"bool"`, `"trigger"` or
+    /// `"number"` (the C ABI's 0, 1, 2). Empty for an unknown machine.
+    /// Mirrors `kineto_machine_inputs`.
+    #[wasm_bindgen(js_name = machineInputs)]
+    pub fn machine_inputs(&self, state_machine_id: &str) -> Result<js_sys::Array, JsValue> {
+        let inputs = self
+            .player
+            .machine_inputs(state_machine_id)
+            .map_err(js_error)?;
+        Ok(inputs
+            .into_iter()
+            .map(|(id, name, kind, default_bool, default_number)| {
+                let kind = match kind {
+                    0 => "bool",
+                    1 => "trigger",
+                    _ => "number",
+                };
+                js_object(&[
+                    ("id", JsValue::from_str(&id)),
+                    ("name", JsValue::from_str(&name)),
+                    ("kind", JsValue::from_str(kind)),
+                    ("defaultBool", JsValue::from_bool(default_bool)),
+                    ("defaultNumber", JsValue::from_f64(default_number)),
+                ])
+            })
+            .collect())
+    }
+
+    /// Every audio file the document refers to, as `{ assetId, fileName,
+    /// duration }` objects. Mirrors `kineto_audio_assets`.
+    #[wasm_bindgen(js_name = audioAssets)]
+    pub fn audio_assets(&self) -> Result<js_sys::Array, JsValue> {
+        let assets = self.player.audio_assets().map_err(js_error)?;
+        Ok(assets
+            .into_iter()
+            .map(|(id, name, duration)| {
+                js_object(&[
+                    ("assetId", JsValue::from_str(&id)),
+                    ("fileName", JsValue::from_str(&name)),
+                    ("duration", JsValue::from_f64(duration)),
+                ])
+            })
+            .collect())
     }
 
     #[wasm_bindgen(js_name = lastError)]
@@ -274,51 +478,39 @@ fn js_error(error: impl ToString) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
 
-fn render_scene_to_canvas(canvas_id: &str, scene: &RenderScene) -> Result<(), String> {
+fn js_object(entries: &[(&str, JsValue)]) -> JsValue {
+    let object = js_sys::Object::new();
+    for (key, value) in entries {
+        let _ = js_sys::Reflect::set(&object, &JsValue::from_str(key), value);
+    }
+    object.into()
+}
+
+fn canvas_by_id(canvas_id: &str) -> Result<web_sys::HtmlCanvasElement, String> {
     let window = web_sys::window().ok_or_else(|| "window unavailable".to_owned())?;
     let document = window
         .document()
         .ok_or_else(|| "document unavailable".to_owned())?;
-    let canvas = document
+    document
         .get_element_by_id(canvas_id)
         .ok_or_else(|| format!("canvas \"{canvas_id}\" not found"))?
         .dyn_into::<web_sys::HtmlCanvasElement>()
-        .map_err(|_| format!("element \"{canvas_id}\" is not a canvas"))?;
+        .map_err(|_| format!("element \"{canvas_id}\" is not a canvas"))
+}
+
+fn render_scene_to_canvas(
+    canvas: &web_sys::HtmlCanvasElement,
+    scene: &RenderScene,
+    cache: &mut canvas::CanvasCache,
+) -> Result<(), String> {
     if canvas.width() == 0 {
         canvas.set_width(640);
     }
     if canvas.height() == 0 {
         canvas.set_height(360);
     }
-    let context = canvas
-        .get_context("2d")
-        .map_err(|_| "unable to get 2d context".to_owned())?
-        .ok_or_else(|| "2d context unavailable".to_owned())?
-        .dyn_into::<web_sys::CanvasRenderingContext2d>()
-        .map_err(|_| "context is not CanvasRenderingContext2D".to_owned())?;
-
-    let width = canvas.width() as f64;
-    let height = canvas.height() as f64;
-    // Transparent, like the device surfaces: the host page decides what is
-    // behind the artwork.
-    context.clear_rect(0.0, 0.0, width, height);
-    // The artboard background (issue #233): the whole canvas, letterbox
-    // included. Canvas2D takes straight alpha and premultiplies itself.
-    if let Some([r, g, b, a]) = scene.background {
-        context.set_fill_style_str(&format!(
-            "rgba({r},{g},{b},{})",
-            f64::from(a) / 255.0
-        ));
-        context.fill_rect(0.0, 0.0, width, height);
-    }
-
-    let base = surface_transform(scene, width, height);
-    context.save();
-    for command in &scene.commands {
-        draw_command(&context, command, base);
-    }
-    context.restore();
-    Ok(())
+    let base = surface_transform(scene, canvas.width() as f64, canvas.height() as f64);
+    canvas::render(canvas, scene, base, cache)
 }
 
 /// Document space to canvas pixels: the artboard fitted into the canvas,
@@ -335,142 +527,6 @@ fn surface_transform(scene: &RenderScene, width: f64, height: f64) -> Affine {
     }
     let fit = Fit::for_scene(scene, width, height);
     [fit.scale, 0.0, 0.0, fit.scale, fit.offset_x, fit.offset_y]
-}
-
-fn set_affine(context: &web_sys::CanvasRenderingContext2d, m: Affine) {
-    let _ = context.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-}
-
-/// Applies a node's group chain and its own transform on top of `base`.
-fn apply_node_transform(
-    context: &web_sys::CanvasRenderingContext2d,
-    base: Affine,
-    parent: Affine,
-    transform: RenderTransform,
-) {
-    set_affine(context, multiply(base, parent));
-    let _ = context.translate(transform.x, transform.y);
-    let _ = context.translate(transform.anchor_x, transform.anchor_y);
-    let _ = context.rotate(transform.rotation);
-    let _ = context.scale(transform.scale_x, transform.scale_y);
-    let _ = context.translate(-transform.anchor_x, -transform.anchor_y);
-}
-
-fn draw_command(
-    context: &web_sys::CanvasRenderingContext2d,
-    command: &RenderCommand,
-    base: Affine,
-) {
-    context.save();
-    context.set_global_alpha(command.opacity);
-    // The mask's outline, in the mask's own space, becomes the clip. A clip
-    // survives the transform change back to this node's space.
-    if let Some(clip) = &command.clip {
-        apply_node_transform(context, base, clip.parent, clip.transform);
-        context.begin_path();
-        trace_shape(context, &clip.shape);
-        context.clip();
-    }
-    // Every group above this node, then the node's own transform.
-    apply_node_transform(context, base, command.parent, command.transform);
-
-    context.begin_path();
-    trace_shape(context, &command.shape);
-
-    for fill in &command.fills {
-        // canvas2d can draw real gradients, but this preview surface has never
-        // drawn one at all — the fill reader returned None for anything but a
-        // solid. Collapsing to the first stop is the documented fallback and a
-        // strict improvement on an invisible shape; the vello backend, which
-        // is what ships on device, draws the gradient properly.
-        context.set_fill_style_str(&css_color(fill.approximate_color()));
-        context.fill();
-    }
-    if let Some(stroke) = &command.stroke {
-        context.set_stroke_style_str(&css_color(stroke.color));
-        context.set_line_width(stroke.width.max(0.0));
-        context.stroke();
-    }
-    context.restore();
-}
-
-fn trace_shape(context: &web_sys::CanvasRenderingContext2d, shape: &RenderShape) {
-    match shape {
-        RenderShape::Rectangle { width, height, .. } => context.rect(0.0, 0.0, *width, *height),
-        RenderShape::Ellipse { width, height } => {
-            let _ = context.ellipse(
-                width / 2.0,
-                height / 2.0,
-                width.abs() / 2.0,
-                height.abs() / 2.0,
-                0.0,
-                0.0,
-                std::f64::consts::TAU,
-            );
-        }
-        RenderShape::Path { contours, .. } => {
-            for contour in contours {
-                draw_contour(context, contour);
-            }
-        }
-        // The pixels are decoded and available; putting them on a canvas2d
-        // context needs an ImageData round trip this preview does not do yet,
-        // so it outlines the frame. That keeps the layout honest — an image
-        // reads as a gap rather than shifting everything around it — and the
-        // vello backend, which is what ships on device, draws the bitmap.
-        RenderShape::Image { width, height, .. } => {
-            context.rect(0.0, 0.0, *width, *height);
-        }
-        // Glyph outlines are laid out but not assembled into a canvas2d path.
-        // This preview draws nothing for them; the vello backend, which is
-        // what ships on device, rasterises them.
-        RenderShape::Text { .. } => {}
-    }
-}
-
-fn draw_contour(context: &web_sys::CanvasRenderingContext2d, contour: &RenderPathContour) {
-    let Some(first) = contour.points.first() else {
-        return;
-    };
-    context.move_to(first.anchor_x, first.anchor_y);
-    for pair in contour.points.windows(2) {
-        let from = pair[0];
-        let to = pair[1];
-        context.bezier_curve_to(
-            from.anchor_x + from.out_handle_x,
-            from.anchor_y + from.out_handle_y,
-            to.anchor_x + to.in_handle_x,
-            to.anchor_y + to.in_handle_y,
-            to.anchor_x,
-            to.anchor_y,
-        );
-    }
-    if contour.closed {
-        // The closing segment has handles too (`path_segments`). Closing with
-        // a straight line cut a wedge off every outline whose last segment
-        // curves back to the start.
-        if let (Some(last), true) = (contour.points.last(), contour.points.len() > 2) {
-            context.bezier_curve_to(
-                last.anchor_x + last.out_handle_x,
-                last.anchor_y + last.out_handle_y,
-                first.anchor_x + first.in_handle_x,
-                first.anchor_y + first.in_handle_y,
-                first.anchor_x,
-                first.anchor_y,
-            );
-        }
-        context.close_path();
-    }
-}
-
-fn css_color(color: RenderColor) -> String {
-    format!(
-        "rgba({}, {}, {}, {:.4})",
-        color.r,
-        color.g,
-        color.b,
-        color.a as f64 / 255.0
-    )
 }
 
 #[derive(Debug, Clone, Copy)]

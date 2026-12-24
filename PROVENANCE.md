@@ -58,8 +58,8 @@ paths and generated output:
 - `engine/kineto_engine/tests/vello_scene.rs`: reads Inter from
   `tests/fixtures/fonts/` instead of the editor's `assets/fonts/`.
 - `runtimes/android/sample/.../HostSmokeTest.kt`: the "running animation
-  changes pixels" test uses the synthetic `animated_sample.kvk` instead of the
-  excluded showcase. Not run here (needs an emulator).
+  changes pixels" test uses `gallery/motion.kvk` instead of the excluded
+  showcase.
 - `runtimes/parity/runtime_fixtures.json` and its mirror: removed the
   brand-character entry.
 - `runtimes/web/pkg/*` and `packages/kineto_runtime/web/pkg/*`: rebuilt with
@@ -73,6 +73,17 @@ paths and generated output:
   licence metadata (was a private URL, a placeholder address and `UNLICENSED`).
 - Links from READMEs and comments to the excluded internal docs now point at
   `docs/BUILDING.md` / `docs/PLATFORM_SUPPORT.md`.
+
+## Source syncs after the extraction
+
+| Date | Source commit | Notes |
+| --- | --- | --- |
+| 2026-12-24 | `40cbffd075d07cb9b12b796debf7b651e60e2343` (runtime paths) | three-way merge with the changes above; the same paths stay excluded |
+
+That sync also brings `packages/kineto_runtime/example/assets/gallery/*.kvk`,
+generated from plain shapes by a test in the source repository. `text.kvk`
+embeds Inter (SIL OFL 1.1). `gallery.json` and the synthesised
+`assets/sounds/*.wav` were written here.
 
 ## Added
 

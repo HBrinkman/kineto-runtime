@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'kineto_player_stub.dart';
+import 'kineto_sounds.dart';
 
 const String kinetoRuntimeViewType = 'kineto/runtime_player';
 
@@ -10,6 +11,7 @@ final class KinetoPlayerView extends StatelessWidget {
     required this.player,
     this.autoplay = true,
     this.onPointerEvent,
+    this.sounds,
   });
 
   final KinetoPlayer player;
@@ -17,6 +19,9 @@ final class KinetoPlayerView extends StatelessWidget {
 
   /// Not delivered on this platform yet.
   final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
+
+  /// Not played on this platform yet.
+  final KinetoSounds? sounds;
 
   @override
   Widget build(BuildContext context) {

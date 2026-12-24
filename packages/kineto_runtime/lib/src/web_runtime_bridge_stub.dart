@@ -63,3 +63,18 @@ void disposeWasmPlayer(Object player) {
 void renderWasmToCanvas(Object player, String canvasId) {
   final _ = (player, canvasId);
 }
+
+bool wasmHasMethod(Object player, String name) {
+  final _ = (player, name);
+  return false;
+}
+
+Object? callWasm(Object player, String name, [List<Object?> args = const []]) {
+  final _ = (player, args);
+  throw UnsupportedError('The wasm bridge exists only on web ($name).');
+}
+
+void renderWasmToCanvasElement(Object player, Object canvas) {
+  final _ = (player, canvas);
+  throw UnsupportedError('The wasm bridge exists only on web.');
+}

@@ -207,19 +207,35 @@ echo "==> staged $(du -sh "$PKG" | awk '{print $1}') in $PKG"
 
 if ((DRY_RUN)); then
   echo "==> dart pub publish --dry-run (validation only; nothing is uploaded)"
+  # Pub and Flutter can generate files in both the package and its example.
+  # Keep those writes in a disposable copy of the validated stage.
+  stage_dir="$(cd "$PKG" && pwd -P)"
+  temp_parent="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+  case "$temp_parent/" in
+    "$stage_dir/"*) fail "TMPDIR must be outside the staged package" ;;
+  esac
+
   set +e
-  # The staging directory sits inside this repository's Git worktree, where
-  # build/ is ignored: pub would ask Git which files to include and get none.
-  # Stop Git's repository discovery at the staging root so pub reads the
-  # package's own .gitignore/.pubignore files instead.
-  (cd "$PKG" && export GIT_CEILING_DIRECTORIES="$OUT" &&
-    flutter pub get >/dev/null && dart pub publish --dry-run) 2>&1 | tee "$OUT/pub-dry-run.txt"
-  status=${PIPESTATUS[0]}
+  (
+    set -e
+    validation_root="$(mktemp -d "$temp_parent/kineto-flutter-pub.XXXXXX")"
+    trap 'rm -rf -- "$validation_root"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    cp -R "$PKG" "$validation_root/kineto_runtime"
+    cd "$validation_root/kineto_runtime"
+    # Use the package's ignore files even when TMPDIR is in a Git worktree.
+    export GIT_CEILING_DIRECTORIES="$validation_root"
+    flutter pub get >/dev/null
+    dart pub publish --dry-run
+  ) 2>&1 | tee "$OUT/pub-dry-run.txt"
+  statuses=("${PIPESTATUS[@]}")
   set -e
-  # `flutter pub get` leaves .dart_tool and pubspec.lock behind; both are in
-  # .pubignore, but remove them so the staged directory stays exactly what
-  # pub would archive.
-  rm -rf "$PKG/.dart_tool" "$PKG/pubspec.lock" "$PKG/example/.dart_tool" "$PKG/example/pubspec.lock"
-  ((status == 0)) || fail "pub dry-run reported problems (exit $status); see $OUT/pub-dry-run.txt"
+  if ((statuses[0] != 0)); then
+    echo "error: pub dry-run reported problems (exit ${statuses[0]}); see $OUT/pub-dry-run.txt" >&2
+    exit "${statuses[0]}"
+  fi
+  ((statuses[1] == 0)) || fail "could not write $OUT/pub-dry-run.txt"
   echo "OK: dry-run passed with no warnings ($OUT/pub-dry-run.txt)"
 fi
