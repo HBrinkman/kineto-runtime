@@ -45,23 +45,6 @@ void setWasmNumber(
   );
 }
 
-Float64List wasmDocumentPoint(
-  Object player,
-  double x,
-  double y,
-  double width,
-  double height,
-) =>
-    _jsPlayer(player)
-        .callMethod<JSFloat64Array>(
-          'documentPoint'.toJS,
-          x.toJS,
-          y.toJS,
-          width.toJS,
-          height.toJS,
-        )
-        .toDart;
-
 int wasmPointerEvent(Object player, String event, double x, double y) =>
     _jsPlayer(player)
         .callMethod<JSNumber>(
@@ -136,4 +119,30 @@ Future<JSObject?> _waitForBridge() async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   return null;
+}
+
+/// Whether the loaded `KinetoWasmPlayer` has a method called [name]. The pkg is
+/// rebuilt separately from this package, so newer exports are detected, not
+/// assumed.
+bool wasmHasMethod(Object player, String name) {
+  final value = _jsPlayer(player).getProperty<JSAny?>(name.toJS);
+  return value != null && value.typeofEquals('function');
+}
+
+/// Calls [name] on the wasm player and converts the answer to Dart: arrays to
+/// lists, plain objects to maps, typed arrays to typed data, undefined to null.
+Object? callWasm(Object player, String name, [List<Object?> args = const []]) {
+  final result = _jsPlayer(player).callMethodVarArgs<JSAny?>(
+    name.toJS,
+    [for (final arg in args) arg.jsify()],
+  );
+  return result.dartify();
+}
+
+/// Draws into [canvas], an `HTMLCanvasElement`, without a lookup by id.
+void renderWasmToCanvasElement(Object player, Object canvas) {
+  _jsPlayer(player).callMethod<JSAny?>(
+    'renderToCanvasElement'.toJS,
+    canvas as JSObject,
+  );
 }

@@ -1,5 +1,6 @@
 pub mod blend;
 pub mod easing;
+pub mod rest_values;
 pub mod timeline_eval;
 
 pub use blend::{blend_ordered, mix_samples, BaseValues, LayerSample, DISCRETE_WINNER_THRESHOLD};

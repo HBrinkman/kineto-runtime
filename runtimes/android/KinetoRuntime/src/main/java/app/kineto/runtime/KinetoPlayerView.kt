@@ -19,6 +19,7 @@ import android.widget.TextView
 class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.Callback {
     var player: KinetoPlayer? = null
         set(value) {
+            if (field !== value) silenceAudio()
             field = value
             pointerDown = false
             report(if (value == null) "Kineto runtime: no player loaded" else null)
@@ -37,6 +38,29 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
 
     /** With the number of listeners a touch fired, 0 when it could not be delivered. */
     var onPointerEvent: ((KinetoPlayer.PointerEvent, Int) -> Unit)? = null
+
+    /**
+     * Plays the sounds the machine fires. Null by default: a `.kvk` carries no
+     * audio, so a host that ships none has nothing to play. Set one and every frame
+     * pumps it, and so does every touch this view delivers, because a listener
+     * fires outside any tick. A host that sends pointer events itself pumps after
+     * those. Built for one player: replace it when [player] changes.
+     */
+    var audio: KinetoAudioDirector? = null
+        set(value) {
+            if (field !== value) field?.stopAll()
+            field = value
+        }
+
+    /**
+     * Keeps the timeline's soundtrack, the selected clip's and every clip an active
+     * state plays, in step with the frame loop. Null by default, like [audio].
+     */
+    var timelineAudio: KinetoTimelineAudio? = null
+        set(value) {
+            if (field !== value) field?.pauseAll()
+            field = value
+        }
 
     /** What is stopping playback, or null while everything works. Also shown over the surface. */
     var lastError: String? = null
@@ -62,13 +86,17 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             } catch (error: KinetoRuntimeException) {
                 // Reposting would hit the same error at 60 Hz. A new player or a
                 // new surface starts the loop again.
+                stopFrameLoop()
                 report(error.message ?: "Kineto advance failed")
                 return@FrameCallback
             }
+            // After the advance, so a sound is never heard for a transition this
+            // frame did not actually take.
+            pumpAudio(currentPlayer)
         }
 
         lastFrameNanos = frameTimeNanos
-        if (renderFrame()) syncFrameLoop()
+        if (renderFrame()) syncFrameLoop() else stopFrameLoop()
     }
 
     private val surfaceView = SurfaceView(context).apply {
@@ -119,7 +147,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
                 pointerDown = true
                 deliver(KinetoPlayer.PointerEvent.DOWN, event)
             }
-            // A drag drives, it does not fire: there is no move listener.
+            // A drag drives, and fires Enter/Exit as it crosses a subject's edge.
             MotionEvent.ACTION_MOVE -> if (pointerDown) moved(event)
             MotionEvent.ACTION_UP -> release(event)
             // A cancelled touch is an up to the machine: leaving a pointer-down
@@ -133,6 +161,29 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         if (!pointerDown) return
         pointerDown = false
         deliver(KinetoPlayer.PointerEvent.UP, event)
+        // A lifted finger is no longer over anything: end the hover so an Enter
+        // effect does not stick. A mouse released over a subject is still over
+        // it — the hover events that follow keep tracking it.
+        if (event.getToolType(event.actionIndex) != MotionEvent.TOOL_TYPE_MOUSE) {
+            deliver(KinetoPlayer.PointerEvent.EXIT, event)
+        }
+    }
+
+    /**
+     * Mouse, trackpad and hovering stylus: a hover is a move with no button down, so
+     * Pointer Enter/Exit fire without a press. Leaving the view ends the hover.
+     */
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (player == null) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> moved(event)
+            // A press also ends the hover stream (HOVER_EXIT, then DOWN) with a
+            // button held; that pointer has not left, so it is not an Exit.
+            MotionEvent.ACTION_HOVER_EXIT -> if (!pointerDown && event.buttonState == 0) {
+                deliver(KinetoPlayer.PointerEvent.EXIT, event)
+            }
+        }
+        return true
     }
 
     private fun documentPoint(player: KinetoPlayer, event: MotionEvent) = player.documentPoint(
@@ -146,7 +197,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         val currentPlayer = player ?: return
         val fired = try {
             val point = documentPoint(currentPlayer, event)
-            currentPlayer.pointerEvent(kind, point.x, point.y)
+            currentPlayer.pointerEvent(kind, point.x, point.y).also { pumpFired(currentPlayer) }
         } catch (error: KinetoRuntimeException) {
             report(error.message ?: "Kineto pointer event failed")
             0
@@ -162,6 +213,30 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         } catch (error: KinetoRuntimeException) {
             report(error.message ?: "Kineto pointer move failed")
         }
+    }
+
+    private fun pumpFired(player: KinetoPlayer) {
+        try {
+            audio?.pump(player)
+        } catch (error: KinetoRuntimeException) {
+            report(error.message ?: "Kineto audio failed")
+        }
+    }
+
+    private fun pumpAudio(player: KinetoPlayer) {
+        pumpFired(player)
+        audio?.collectFinished()
+        try {
+            timelineAudio?.sync(player)
+        } catch (error: KinetoRuntimeException) {
+            report(error.message ?: "Kineto timeline audio failed")
+        }
+    }
+
+    /** The machine stops advancing, so its sounds stop too, as on iOS. */
+    private fun silenceAudio() {
+        audio?.stopAll()
+        timelineAudio?.pauseAll()
     }
 
     private fun report(message: String?) {
@@ -198,6 +273,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
 
     override fun onDetachedFromWindow() {
         stopFrameLoop()
+        silenceAudio()
         super.onDetachedFromWindow()
     }
 
@@ -238,6 +314,8 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
     }
 
     private fun stopFrameLoop() {
+        // A timeline that is not moving makes no sound; the next frame resumes it.
+        timelineAudio?.pauseAll()
         if (framePosted) {
             Choreographer.getInstance().removeFrameCallback(frameCallback)
             framePosted = false

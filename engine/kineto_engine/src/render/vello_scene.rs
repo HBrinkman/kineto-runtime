@@ -8,6 +8,10 @@ use crate::format;
 use crate::format::generated::kineto::{Component, Group};
 use crate::hierarchy::{parent_map, Affine, IDENTITY};
 use crate::player::EvaluatedFrame;
+#[cfg(feature = "vello-render")]
+use super::vello_layers::{
+    blur_bounds, body_bounds, command_bounds, command_transform, scale_of, LayerLimits,
+};
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RenderScene {
@@ -27,6 +31,104 @@ pub struct RenderScene {
     /// node is painted. `None` is transparent — every file written before the
     /// field existed, and any whose alpha is 0.
     pub background: Option<[u8; 4]>,
+    /// The artwork of every clipping mask in the scene, indexed by
+    /// [`RenderLayerKind::Mask::mask`].
+    ///
+    /// The mask node also draws as ordinary artwork in `commands` (a
+    /// creative-app clipping mask keeps its base visible); this is the second
+    /// copy whose alpha the masked content is multiplied by, as the editor
+    /// paints the mask twice (`frame_renderer.dart:707-711`). Empty in the
+    /// hit scene.
+    pub masks: Vec<RenderMask>,
+}
+
+/// One compositing layer a group opens around its contents (runtime parity
+/// plan, part C).
+///
+/// The editor composites every group with opacity below 1, a blend mode, or a
+/// clipping mask into a layer of its own (`frame_renderer.dart:700`). The
+/// render scene stays a flat list that two backends walk, so instead of
+/// nesting it, each command carries the stack of layers it sits in, outermost
+/// first ([`RenderCommand::layers`]). A backend opens and closes layers
+/// between two commands where their stacks differ — [`layer_ops`] does that
+/// diff once for every backend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderLayer {
+    /// The group that opened the layer. Two commands with an equal layer at
+    /// the same depth share one layer.
+    pub group_id: String,
+    pub kind: RenderLayerKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RenderLayerKind {
+    /// The group's own opacity and blend mode, applied once to everything
+    /// inside it rather than multiplied into each child.
+    Composite {
+        opacity: f64,
+        blend_mode: RenderBlendMode,
+    },
+    /// The group's clipping mask. Its content is drawn into an isolated
+    /// layer, and when the layer closes the backend draws
+    /// `RenderScene::masks[mask]` with *destination-in* compositing, so the
+    /// content keeps only where — and as much as — the mask has alpha. That
+    /// is the editor's `saveLayer` + `BlendMode.dstIn` pair: a
+    /// semi-transparent, gradient, stroked, text, image or group mask all
+    /// mask softly.
+    Mask { mask: usize },
+}
+
+/// The artwork of one clipping mask, drawn as the alpha that masks its
+/// group's content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderMask {
+    pub group_id: String,
+    pub mask_node_id: String,
+    /// The mask node's commands (several when the mask is a group), with
+    /// their layer stacks relative to the mask itself.
+    pub commands: Vec<RenderCommand>,
+}
+
+/// One step of walking a command list: open a layer, draw a command, or
+/// close a layer. Closing a [`RenderLayerKind::Mask`] layer is where a
+/// backend draws the mask artwork.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LayerOp<'a> {
+    Push(&'a RenderLayer),
+    Draw(&'a RenderCommand),
+    Pop(&'a RenderLayer),
+}
+
+/// The layer pushes, draws and pops that `commands` describe, balanced.
+///
+/// Consecutive commands share the layers their stacks have in common; where
+/// the stacks part, the old layers close innermost first and the new ones
+/// open outermost first. A z-order sort that splits a group's children
+/// apart (an authored `draw_order` across groups) therefore opens the group's
+/// layer twice — two composites instead of one — rather than producing an
+/// unbalanced walk.
+pub fn layer_ops(commands: &[RenderCommand]) -> Vec<LayerOp<'_>> {
+    let mut ops = Vec::with_capacity(commands.len());
+    let mut open: Vec<&RenderLayer> = Vec::new();
+    for command in commands {
+        let shared = open
+            .iter()
+            .zip(&command.layers)
+            .take_while(|(a, b)| **a == *b)
+            .count();
+        while open.len() > shared {
+            ops.push(LayerOp::Pop(open.pop().expect("longer than shared")));
+        }
+        for layer in &command.layers[shared..] {
+            ops.push(LayerOp::Push(layer));
+            open.push(layer);
+        }
+        ops.push(LayerOp::Draw(command));
+    }
+    while let Some(layer) = open.pop() {
+        ops.push(LayerOp::Pop(layer));
+    }
+    ops
 }
 
 /// The background a document clears to, straight RGBA; `None` when absent or
@@ -40,6 +142,13 @@ pub fn background_of(document: &format::Document<'_>) -> Option<[u8; 4]> {
 pub struct RenderCommand {
     pub node_id: String,
     pub node_name: String,
+    /// The node's effective opacity: its own times every enclosing group's.
+    ///
+    /// Informational since part C: the paints carry only the node's *own*
+    /// opacity, and each group's opacity is applied once by its
+    /// [`RenderLayerKind::Composite`] layer in [`RenderCommand::layers`]. A
+    /// backend that does not walk the layers yet (the web Canvas2D preview)
+    /// can multiply this in instead.
     pub opacity: f64,
     /// The composed transform of every group above this node (issue #74).
     /// Identity for a top-level node. Groups were exported all along and
@@ -58,11 +167,17 @@ pub struct RenderCommand {
     /// Drop shadows behind this command, in the order they were authored.
     ///
     /// `RenderCommand` had no effects member at all, so a shape with a shadow
-    /// drew flat on device (issue #111). Blur is not carried: the editor
-    /// blurs its content through a save-layer image filter, and vello has no
-    /// general blur — so a blur effect is recorded as unsupported rather than
-    /// approximated into something that looks like a different mistake.
+    /// drew flat on device (issue #111).
     pub shadows: Vec<RenderShadow>,
+    /// Inset drop shadows, drawn inside the shape over its fills and under
+    /// its stroke, clipped to its outline.
+    pub inner_shadows: Vec<RenderShadow>,
+    /// The authored blur amount of the node's first enabled blur effect, or
+    /// `None`. The gaussian standard deviation is half of it, as in the
+    /// editor (`frame_renderer.dart:891`). It blurs the node's own paint —
+    /// fills, inner shadows and stroke — and not its drop shadows, which the
+    /// editor draws outside the blur layer.
+    pub blur: Option<f64>,
     /// The mask that clips this command, if an enclosing group has one.
     ///
     /// `GroupNode.maskChildId` had no schema field until issue #111, so masked
@@ -70,7 +185,15 @@ pub struct RenderCommand {
     /// nesting the scene, because `RenderScene` is a flat list that two
     /// backends already walk; a backend clips, draws and unclips around each
     /// command it sees one on.
+    ///
+    /// This is the nearest mask's *outline* only — a hard geometric clip. The
+    /// vello backend ignores it and masks softly through
+    /// [`RenderLayerKind::Mask`] in [`RenderCommand::layers`]; it stays for
+    /// the web preview and the hit test.
     pub clip: Option<RenderClip>,
+    /// The group layers this command sits in, outermost first. See
+    /// [`RenderLayer`] and [`layer_ops`].
+    pub layers: Vec<RenderLayer>,
     /// How this node composites against what is already drawn.
     ///
     /// The editor has had 16 modes since M11 and the schema had none, so every
@@ -222,6 +345,12 @@ pub struct RenderTransform {
     pub scale_y: f64,
     pub anchor_x: f64,
     pub anchor_y: f64,
+    /// Skew angles in radians, like `rotation`; 0 is no skew. Only the
+    /// `skewX`/`skewY` tracks set them — the schema's `Transform` has no
+    /// static skew, and neither has the editor's `KTransform`. Composed
+    /// between rotation and scale, see [`skew_affine`].
+    pub skew_x: f64,
+    pub skew_y: f64,
 }
 
 impl Default for RenderTransform {
@@ -234,8 +363,27 @@ impl Default for RenderTransform {
             scale_y: 1.0,
             anchor_x: 0.0,
             anchor_y: 0.0,
+            skew_x: 0.0,
+            skew_y: 0.0,
         }
     }
+}
+
+/// Skew past this many radians from 90° is held there: `tan` runs to infinity
+/// at a right angle and the artwork would collapse onto a line.
+const SKEW_LIMIT: f64 = std::f64::consts::FRAC_PI_2 - 1e-3;
+
+/// The skew matrix for `skewX`/`skewY` in radians: x shifts by `tan(skewX)·y`
+/// and y by `tan(skewY)·x`, the CSS `skew()` convention.
+///
+/// The editor's model defines skew tracks (`AnimatedProperty.skewX/Y`) and no
+/// matrix for them — `KTransform.toMatrix4` and the editor canvas ignore the
+/// tracks. The runtime composes the skew between rotation and scale,
+/// `T(x,y)·T(anchor)·R·K·S·T(-anchor)`, so it pivots on the anchor like
+/// rotation and scale do and a skew of 0 is exactly the editor's matrix.
+pub fn skew_affine(skew_x: f64, skew_y: f64) -> Affine {
+    let tan = |angle: f64| angle.clamp(-SKEW_LIMIT, SKEW_LIMIT).tan();
+    [1.0, tan(skew_y), tan(skew_x), 1.0, 0.0, 0.0]
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -291,6 +439,10 @@ pub struct RenderGlyph {
     pub id: u32,
     pub x: f64,
     pub y: f64,
+    /// Radians, clockwise in a y-down space, about the glyph's own origin
+    /// `(x, y)`. 0 for box text; text on a path turns each glyph to the
+    /// path's tangent (runtime parity part E).
+    pub rotation: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -489,6 +641,31 @@ pub enum RenderJoin {
 }
 
 pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame) -> RenderScene {
+    build_scene(document, frame, SceneMode::Draw)
+}
+
+/// The scene a pointer is tested against: the same nodes, places and paint
+/// order as [`build_render_scene`], with two differences.
+///
+/// - A fully transparent node is kept. An invisible shape over a button is
+///   how a hit area is authored, and it has to stay tappable.
+/// - Images keep only their box and text its layout box, so a pointer move
+///   never decodes a PNG or lays out glyphs.
+pub fn build_hit_scene(document: format::Document<'_>, frame: &EvaluatedFrame) -> RenderScene {
+    build_scene(document, frame, SceneMode::Hit)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SceneMode {
+    Draw,
+    Hit,
+}
+
+fn build_scene(
+    document: format::Document<'_>,
+    frame: &EvaluatedFrame,
+    mode: SceneMode,
+) -> RenderScene {
     let rest_fk = solve_fk(&bones_from_document(&document));
     let parents = parent_map(&document);
     let attached = crate::hierarchy::attach_worlds(&document, &frame.fk);
@@ -507,6 +684,40 @@ pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame
         .iter()
         .map(|node| (node.id(), node))
         .collect();
+    // Every group whose clipping mask is live, with the index its mask
+    // artwork gets in `RenderScene::masks`.
+    let masks = effective_masks(&document);
+
+    // A text-on-path node's curve: the path node's drawn outline (morph and
+    // skinning included) as the editor's polyline, in world space.
+    let path_polyline = |path_id: &str| -> Option<Vec<(f64, f64)>> {
+        let path_node = *nodes_by_id.get(path_id)?;
+        let path = path_node.component_as_path()?;
+        let overrides = frame.node_overrides.get(path_id);
+        let (parent, transform) = match attached.get(path_id) {
+            Some(world) => (*world, RenderTransform::default()),
+            None => (
+                parents
+                    .get(path_id)
+                    .and_then(|parent_id| world.get(parent_id))
+                    .copied()
+                    .unwrap_or(IDENTITY),
+                render_transform(path_node.transform(), overrides),
+            ),
+        };
+        let command = path_command(
+            path_node, path, 1.0, parent, transform, overrides, &frame.fk, &rest_fk,
+        )?;
+        let RenderShape::Path { contours, .. } = &command.shape else {
+            return None;
+        };
+        let contour = contours.first()?;
+        Some(super::text_layout::editor_polyline(
+            &contour.points,
+            contour.closed,
+            crate::hierarchy::multiply(parent, render_affine(transform)),
+        ))
+    };
 
     for node in paint_order(&document, frame) {
         if !node.visible() {
@@ -523,10 +734,13 @@ pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame
             // An ancestor is hidden, so this node is not on screen at all.
             continue;
         };
-        let opacity = (own_opacity * inherited).clamp(0.0, 1.0);
-        if opacity <= 0.0 {
+        let effective_opacity = (own_opacity * inherited).clamp(0.0, 1.0);
+        if effective_opacity <= 0.0 && mode == SceneMode::Draw {
             continue;
         }
+        // Paints carry the node's own opacity; each group's applies once, in
+        // its composite layer (`group_layers`).
+        let opacity = own_opacity;
 
         let (parent, transform) = match attached.get(node.id()) {
             // Attached to a bone: the bone places it outright, so its own
@@ -570,15 +784,58 @@ pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame
             // A group is a transform and a compositing scope, not a mark. Its
             // children carry the drawing.
             Component::Group | Component::NONE => None,
+            Component::Image if mode == SceneMode::Hit => {
+                node.component_as_image().map(|image| {
+                    hit_box_command(
+                        node,
+                        opacity,
+                        parent,
+                        transform,
+                        RenderShape::Image {
+                            width: image.width() as f64,
+                            height: image.height() as f64,
+                            rgba: Vec::new(),
+                            pixel_width: 0,
+                            pixel_height: 0,
+                        },
+                    )
+                })
+            }
             Component::Image => node
                 .component_as_image()
                 .and_then(|image| image_command(node, image, opacity, parent, transform)),
+            // The layout box when the text has one; otherwise the laid-out
+            // glyphs, which `hit_test::command_contains` boxes.
+            Component::Text if mode == SceneMode::Hit => {
+                node.component_as_text().and_then(|text| {
+                    let (width, height) = (text.width() as f64, text.height() as f64);
+                    // Text on a path is hit where its glyphs are, not where
+                    // its unused box would be.
+                    if width > 0.0 && height > 0.0 && text.path_id().is_none() {
+                        Some(hit_box_command(
+                            node,
+                            opacity,
+                            parent,
+                            transform,
+                            RenderShape::Rectangle {
+                                width,
+                                height,
+                                corner_radius: 0.0,
+                            },
+                        ))
+                    } else {
+                        text_command(&document, node, text, opacity, parent, transform, overrides, &path_polyline)
+                    }
+                })
+            }
             Component::Text => node.component_as_text().and_then(|text| {
-                text_command(&document, node, text, opacity, parent, transform, overrides)
+                text_command(&document, node, text, opacity, parent, transform, overrides, &path_polyline)
             }),
             _ => None,
         };
-        if let Some(command) = command {
+        if let Some(mut command) = command {
+            command.opacity = effective_opacity;
+            command.layers = group_layers(node.id(), &parents, &nodes_by_id, &masks, frame);
             commands.push(command);
         }
     }
@@ -607,6 +864,24 @@ pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame
         });
     }
 
+    // The mask artwork, cut from the commands just built so it is drawn with
+    // exactly the paint, place and opacity the visible base has. A mask that
+    // drew nothing (hidden, fully transparent) masks its content away, as
+    // the editor's `dstIn` against an empty layer does. The hit scene has no
+    // use for it.
+    let render_masks = if mode == SceneMode::Draw {
+        masks
+            .iter()
+            .map(|mask| RenderMask {
+                group_id: mask.group_id.to_owned(),
+                mask_node_id: mask.mask_id.to_owned(),
+                commands: mask_commands(mask, &commands, &parents, &nodes_by_id, &masks, frame),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let canvas = (
         document.canvas_width() as f64,
         document.canvas_height() as f64,
@@ -616,7 +891,137 @@ pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame
         canvas,
         camera: camera_affine(&document, frame, canvas),
         background: background_of(&document),
+        masks: render_masks,
     }
+}
+
+/// A group whose clipping mask is live.
+struct EffectiveMask<'a> {
+    group_id: &'a str,
+    mask_id: &'a str,
+}
+
+/// Every group with a live clipping mask, in document order; the position in
+/// the list is the mask's index in `RenderScene::masks`.
+///
+/// The rule is `effectiveMaskChildId` (`document_helpers.dart:331`), the one
+/// [`attach_clip_masks`] uses too: the mask names a direct child and the
+/// group has something else to mask.
+fn effective_masks<'a>(document: &format::Document<'a>) -> Vec<EffectiveMask<'a>> {
+    document
+        .nodes()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|node| {
+            let group = node.component_as_group()?;
+            let mask_id = group.mask_child_id()?;
+            let children = group.child_ids().unwrap_or_default();
+            (children.len() >= 2 && children.iter().any(|child| child == mask_id)).then_some(
+                EffectiveMask {
+                    group_id: node.id(),
+                    mask_id,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The layers every group above `node_id` opens, outermost first.
+///
+/// Per group, in the editor's order (`_paintGroup`): its composite layer
+/// when its opacity is below 1 or its blend mode is not Normal, then — for
+/// everything in it but the mask itself — its mask layer.
+fn group_layers(
+    node_id: &str,
+    parents: &HashMap<String, String>,
+    nodes: &HashMap<&str, format::Node<'_>>,
+    masks: &[EffectiveMask<'_>],
+    frame: &EvaluatedFrame,
+) -> Vec<RenderLayer> {
+    // (group, the child of it this node descends through), innermost first.
+    let mut chain: Vec<(&str, &str)> = Vec::new();
+    let mut child = node_id;
+    let mut current = parents.get(node_id);
+    while let Some(group_id) = current {
+        if chain.len() > nodes.len() {
+            // A cycle in a hand-written file, as in `inherited_opacity`.
+            break;
+        }
+        chain.push((group_id.as_str(), child));
+        child = group_id.as_str();
+        current = parents.get(group_id);
+    }
+
+    let mut layers = Vec::new();
+    for (group_id, child) in chain.into_iter().rev() {
+        let Some(group) = nodes.get(group_id) else {
+            continue;
+        };
+        let opacity = frame
+            .node_overrides
+            .get(group_id)
+            .and_then(|values| values.scalar("opacity"))
+            .unwrap_or(group.opacity() as f64)
+            .clamp(0.0, 1.0);
+        let blend_mode = blend_mode_from_kineto(group.blend_mode()).unwrap_or_default();
+        if opacity < 1.0 || blend_mode != RenderBlendMode::Normal {
+            layers.push(RenderLayer {
+                group_id: group_id.to_owned(),
+                kind: RenderLayerKind::Composite {
+                    opacity,
+                    blend_mode,
+                },
+            });
+        }
+        if let Some(index) = masks.iter().position(|mask| mask.group_id == group_id) {
+            if masks[index].mask_id != child {
+                layers.push(RenderLayer {
+                    group_id: group_id.to_owned(),
+                    kind: RenderLayerKind::Mask { mask: index },
+                });
+            }
+        }
+    }
+    layers
+}
+
+/// The commands that draw `mask`'s node — itself, or everything under it when
+/// it is a group — with the layers above the mask node stripped, so they are
+/// relative to the mask layer they are drawn into.
+fn mask_commands(
+    mask: &EffectiveMask<'_>,
+    commands: &[RenderCommand],
+    parents: &HashMap<String, String>,
+    nodes: &HashMap<&str, format::Node<'_>>,
+    masks: &[EffectiveMask<'_>],
+    frame: &EvaluatedFrame,
+) -> Vec<RenderCommand> {
+    let prefix = group_layers(mask.mask_id, parents, nodes, masks, frame).len();
+    let within_mask = |node_id: &str| {
+        let mut current = Some(node_id);
+        let mut guard = 0;
+        while let Some(id) = current {
+            if id == mask.mask_id {
+                return true;
+            }
+            guard += 1;
+            if guard > nodes.len() {
+                return false;
+            }
+            current = parents.get(id).map(String::as_str);
+        }
+        false
+    };
+    commands
+        .iter()
+        .filter(|command| within_mask(&command.node_id))
+        .map(|command| {
+            let mut command = command.clone();
+            command.layers.drain(..prefix.min(command.layers.len()));
+            command.clip = None;
+            command
+        })
+        .collect()
 }
 
 /// Maps a point on the drawable back into document space.
@@ -1004,6 +1409,7 @@ fn text_command(
     parent: Affine,
     transform: RenderTransform,
     overrides: Option<&crate::animation::NodeOverrides>,
+    path_polyline: &dyn Fn(&str) -> Option<Vec<(f64, f64)>>,
 ) -> Option<RenderCommand> {
     use skrifa::{prelude::*, MetadataProvider};
 
@@ -1023,50 +1429,66 @@ fn text_command(
     let size = overrides
         .and_then(|values| values.scalar("fontSize"))
         .unwrap_or(text.font_size() as f64);
-    let charmap = font.charmap();
     let metrics = font.metrics(Size::new(size as f32), LocationRef::default());
-    let glyph_metrics = font.glyph_metrics(Size::new(size as f32), LocationRef::default());
+    let shaper_data = harfrust::ShaperData::new(&font);
 
-    // The editor treats `lineHeight` as a multiplier of the font size; a node
-    // with no track gets the face's own line spacing.
-    let line_height = overrides
-        .and_then(|values| values.scalar("lineHeight"))
-        .map(|multiplier| multiplier * size)
-        .unwrap_or((metrics.ascent - metrics.descent + metrics.leading) as f64);
-    let letter_spacing = overrides
-        .and_then(|values| values.scalar("letterSpacing"))
-        .unwrap_or(0.0);
-
-    let mut glyphs = Vec::new();
-    let mut baseline = metrics.ascent as f64;
-    for line in content.split('\n') {
-        let mut positioned = Vec::new();
-        let mut pen = 0.0;
-        for ch in line.chars() {
-            let Some(id) = charmap.map(ch) else { continue };
-            positioned.push(RenderGlyph {
-                id: id.to_u32(),
-                x: pen,
-                y: baseline,
-            });
-            pen += glyph_metrics.advance_width(id).unwrap_or(0.0) as f64 + letter_spacing;
+    // Text on a path: laid along the referenced path's drawn curve in world
+    // space, ignoring the node's own transform and box — the editor paints it
+    // that way (`frame_renderer.dart` `_paintTextOnPath`). A missing or
+    // non-path target falls back to box text, as in the editor.
+    let on_path = text
+        .path_id()
+        .and_then(path_polyline)
+        .map(|polyline| {
+            super::text_layout::layout_on_path(
+                &font,
+                &shaper_data,
+                content,
+                size,
+                metrics.ascent as f64,
+                text.path_offset() as f64,
+                text.path_flip(),
+                &polyline,
+            )
+        });
+    let (glyphs, parent, transform) = match on_path {
+        Some(glyphs) => (glyphs, IDENTITY, RenderTransform::default()),
+        None => {
+            // The editor treats `lineHeight` as a multiplier of the font
+            // size; a node with no track gets the face's own line spacing.
+            let line_height = overrides
+                .and_then(|values| values.scalar("lineHeight"))
+                .map(|multiplier| multiplier * size)
+                .unwrap_or((metrics.ascent - metrics.descent + metrics.leading) as f64);
+            let letter_spacing = overrides
+                .and_then(|values| values.scalar("letterSpacing"))
+                .unwrap_or(0.0);
+            use format::generated::kineto::TextAlign;
+            let align = match text.align() {
+                TextAlign::Center => super::text_layout::Align::Center,
+                TextAlign::Right => super::text_layout::Align::Right,
+                TextAlign::Justify => super::text_layout::Align::Justify,
+                _ => super::text_layout::Align::Left,
+            };
+            // Shaped (kerning, ligatures), wrapped where a fixed box wraps
+            // and aligned within the box, which is what the editor draws into.
+            let glyphs = super::text_layout::layout_box(
+                &font,
+                &shaper_data,
+                content,
+                super::text_layout::BoxStyle {
+                    size,
+                    ascent: metrics.ascent as f64,
+                    line_height,
+                    letter_spacing,
+                    align,
+                    width: text.width() as f64,
+                    wrap: text.wrap_width() as f64,
+                },
+            );
+            (glyphs, parent, transform)
         }
-
-        // Alignment is measured against the node's authored box, which is what
-        // the editor draws into.
-        let offset = match text.align() {
-            format::generated::kineto::TextAlign::Center => (text.width() as f64 - pen) / 2.0,
-            format::generated::kineto::TextAlign::Right => text.width() as f64 - pen,
-            // Justify has no runtime implementation and falls back to left
-            // rather than silently centring.
-            _ => 0.0,
-        };
-        for glyph in &mut positioned {
-            glyph.x += offset;
-        }
-        glyphs.extend(positioned);
-        baseline += line_height;
-    }
+    };
 
     if glyphs.is_empty() {
         return None;
@@ -1085,6 +1507,9 @@ fn text_command(
     Some(RenderCommand {
         clip: None,
         shadows: Vec::new(),
+        inner_shadows: Vec::new(),
+        blur: None,
+        layers: Vec::new(),
         blend_mode: blend_mode_from_kineto(node.blend_mode()).unwrap_or_default(),
         parent,
         node_id: node.id().to_owned(),
@@ -1170,12 +1595,58 @@ fn apply_morph(
         .collect()
 }
 
-/// The drop shadows an effect list carries.
+/// What an effect list draws: outer shadows, inset shadows and the blur.
+#[derive(Default)]
+struct RenderEffects {
+    shadows: Vec<RenderShadow>,
+    inner_shadows: Vec<RenderShadow>,
+    blur: Option<f64>,
+}
+
+/// Sample offsets and weights that approximate a gaussian blur of standard
+/// deviation `sigma` (node units) as a sum of offset copies, for a backend
+/// with no blur filter. `device_scale` is how many pixels one node unit
+/// covers, so the sampling is as fine as the pixels need and no finer.
 ///
-/// Inset shadows are skipped: they need the shape's interior masked, which the
-/// flat command model has nowhere to express, and drawing them as ordinary
-/// shadows would put the darkening on the wrong side.
-fn shadows_from_effects(
+/// The copies sit on a square grid at most half a sigma apart — or one pixel
+/// apart when that is coarser — out to 2.5 sigma, trimmed to a disc; weights
+/// are the gaussian at each offset, normalised to sum to 1. At most 11
+/// samples across (≈ 90 in all). A blur under half a pixel returns the
+/// single unshifted copy: drawing the node sharp is then the exact answer.
+pub fn blur_kernel(sigma: f64, device_scale: f64) -> Vec<(f64, f64, f64)> {
+    const MAX_RADIUS_STEPS: f64 = 5.0;
+    let sigma_px = sigma * device_scale;
+    if !(sigma_px >= 0.5) || !device_scale.is_finite() {
+        return vec![(0.0, 0.0, 1.0)];
+    }
+    let extent = 2.5 * sigma;
+    let step = (0.5 * sigma).max(1.0 / device_scale);
+    let steps = (extent / step).ceil().min(MAX_RADIUS_STEPS) as i32;
+    let step = extent / steps.max(1) as f64;
+    let mut samples = Vec::new();
+    for iy in -steps..=steps {
+        for ix in -steps..=steps {
+            let (dx, dy) = (ix as f64 * step, iy as f64 * step);
+            let r2 = dx * dx + dy * dy;
+            if r2 > extent * extent + 1e-9 {
+                continue;
+            }
+            samples.push((dx, dy, (-r2 / (2.0 * sigma * sigma)).exp()));
+        }
+    }
+    let total: f64 = samples.iter().map(|sample| sample.2).sum();
+    for sample in &mut samples {
+        sample.2 /= total;
+    }
+    samples
+}
+
+/// Reads an effect list.
+///
+/// Inset shadows go to their own list: they are drawn inside the shape,
+/// clipped to it, rather than behind it. Only the first enabled blur counts,
+/// as in the editor (`blurs.first` in `frame_renderer.dart:891`).
+fn effects_from(
     effects: Option<
         flatbuffers::Vector<
             '_,
@@ -1183,26 +1654,41 @@ fn shadows_from_effects(
         >,
     >,
     opacity: f64,
-) -> Vec<RenderShadow> {
+) -> RenderEffects {
+    let mut out = RenderEffects::default();
     let Some(effects) = effects else {
-        return Vec::new();
+        return out;
     };
-    effects
-        .iter()
-        .filter_map(|entry| {
-            let shadow = entry.kind_as_drop_shadow()?;
-            if !shadow.enabled() || shadow.inset() {
-                return None;
+    for entry in effects.iter() {
+        if let Some(shadow) = entry.kind_as_drop_shadow() {
+            if !shadow.enabled() {
+                continue;
             }
-            Some(RenderShadow {
-                color: color_from_kineto(shadow.color()?, opacity * shadow.opacity() as f64)?,
+            let Some(color) = shadow
+                .color()
+                .and_then(|color| color_from_kineto(color, opacity * shadow.opacity() as f64))
+            else {
+                continue;
+            };
+            let render = RenderShadow {
+                color,
                 offset_x: shadow.offset_x() as f64,
                 offset_y: shadow.offset_y() as f64,
                 blur: shadow.blur() as f64,
                 spread: shadow.spread() as f64,
-            })
-        })
-        .collect()
+            };
+            if shadow.inset() {
+                out.inner_shadows.push(render);
+            } else {
+                out.shadows.push(render);
+            }
+        } else if let Some(blur) = entry.kind_as_blur() {
+            if blur.enabled() && out.blur.is_none() && blur.amount() > 0.0 {
+                out.blur = Some(blur.amount() as f64);
+            }
+        }
+    }
+    out
 }
 
 /// Decodes an image node's PNG and places it in the scene.
@@ -1210,6 +1696,33 @@ fn shadows_from_effects(
 /// A PNG the decoder rejects produces no command rather than a blank
 /// rectangle: an image that fails to decode is a broken asset, and drawing a
 /// placeholder over the artwork hides that.
+/// A paintless command that only carries a node's place and shape, for
+/// [`build_hit_scene`].
+fn hit_box_command(
+    node: format::Node<'_>,
+    opacity: f64,
+    parent: Affine,
+    transform: RenderTransform,
+    shape: RenderShape,
+) -> RenderCommand {
+    RenderCommand {
+        clip: None,
+        shadows: Vec::new(),
+        inner_shadows: Vec::new(),
+        blur: None,
+        layers: Vec::new(),
+        blend_mode: RenderBlendMode::Normal,
+        parent,
+        node_id: node.id().to_owned(),
+        node_name: node.name().to_owned(),
+        opacity,
+        transform,
+        shape,
+        fills: Vec::new(),
+        stroke: None,
+    }
+}
+
 fn image_command(
     node: format::Node<'_>,
     image: format::generated::kineto::Image<'_>,
@@ -1223,6 +1736,9 @@ fn image_command(
     Some(RenderCommand {
         clip: None,
         shadows: Vec::new(),
+        inner_shadows: Vec::new(),
+        blur: None,
+        layers: Vec::new(),
         blend_mode: blend_mode_from_kineto(node.blend_mode()).unwrap_or_default(),
         parent,
         node_id: node.id().to_owned(),
@@ -1320,10 +1836,14 @@ fn shape_command(
         return None;
     };
 
+    let effects = effects_from(shape.effects(), opacity);
     Some(RenderCommand {
         // Filled in by attach_clip_masks, which needs every command first.
         clip: None,
-        shadows: shadows_from_effects(shape.effects(), opacity),
+        shadows: effects.shadows,
+        inner_shadows: effects.inner_shadows,
+        blur: effects.blur,
+        layers: Vec::new(),
         blend_mode: blend_mode_from_kineto(node.blend_mode()).unwrap_or_default(),
         parent,
         node_id: node.id().to_owned(),
@@ -1373,10 +1893,14 @@ fn path_command(
         local_to_world,
         world_to_local,
     );
+    let effects = effects_from(path.effects(), opacity);
     Some(RenderCommand {
         // Filled in by attach_clip_masks, which needs every command first.
         clip: None,
-        shadows: shadows_from_effects(path.effects(), opacity),
+        shadows: effects.shadows,
+        inner_shadows: effects.inner_shadows,
+        blur: effects.blur,
+        layers: Vec::new(),
         blend_mode: blend_mode_from_kineto(node.blend_mode()).unwrap_or_default(),
         parent,
         node_id: node.id().to_owned(),
@@ -1441,12 +1965,16 @@ fn compound_path_command(
         return None;
     }
 
+    // `CompoundPath.effects` was appended in part C; a file written before it
+    // reads as no effects.
+    let effects = effects_from(path.effects(), opacity);
     Some(RenderCommand {
         // Filled in by attach_clip_masks, which needs every command first.
         clip: None,
-        // CompoundPath has no effects member in the schema, so a compound
-        // path with a shadow has nowhere to carry it.
-        shadows: Vec::new(),
+        shadows: effects.shadows,
+        inner_shadows: effects.inner_shadows,
+        blur: effects.blur,
+        layers: Vec::new(),
         blend_mode: blend_mode_from_kineto(node.blend_mode()).unwrap_or_default(),
         parent,
         node_id: node.id().to_owned(),
@@ -1465,10 +1993,11 @@ fn compound_path_command(
 /// The opacity every ancestor contributes, or `None` when one of them is
 /// hidden.
 ///
-/// Multiplying is not the same as the editor's per-group layer — overlapping
-/// fill and stroke inside a faded group composite differently — but it is the
-/// difference between "fades" and "does not fade at all", which is what this
-/// closes.
+/// The product only feeds [`RenderCommand::opacity`] and the "skip what is
+/// fully transparent" test. The vello backend fades a group once, through
+/// its composite layer ([`group_layers`]), the way the editor composites a
+/// layer per group — multiplying into each child made overlapping children
+/// of a faded group show through each other.
 fn inherited_opacity(
     node_id: &str,
     parents: &HashMap<String, String>,
@@ -1515,6 +2044,7 @@ fn render_transform(
             scale_y: transform.scale_y() as f64,
             anchor_x: transform.anchor_x() as f64,
             anchor_y: transform.anchor_y() as f64,
+            ..RenderTransform::default()
         })
         .unwrap_or_default();
 
@@ -1540,6 +2070,13 @@ fn render_transform(
         anchor_y: overrides
             .and_then(|values| values.scalar("anchorY"))
             .unwrap_or(base.anchor_y),
+        // Track-only: there is no static skew in the schema or the editor.
+        skew_x: overrides
+            .and_then(|values| values.scalar("skewX"))
+            .unwrap_or(0.0),
+        skew_y: overrides
+            .and_then(|values| values.scalar("skewY"))
+            .unwrap_or(0.0),
     }
 }
 
@@ -1697,7 +2234,7 @@ fn gradient_stops(
     stops
         .iter()
         .filter_map(|stop| {
-            let alpha = opacity * opacity_override.unwrap_or(1.0);
+            let alpha = opacity * opacity_override.unwrap_or(stop.opacity() as f64);
             let colour = color_from_kineto(stop.color()?, alpha)?;
             Some(RenderGradientStop {
                 // The offset track shifts every stop by the same amount rather
@@ -1864,57 +2401,265 @@ pub fn build_vello_scene_fitted(
     // The camera sits inside the fit: it moves the document within its own
     // canvas, and the fit places that canvas on the drawable.
     let fit = crate::hierarchy::multiply(fit, render_scene.camera);
-    for command in &render_scene.commands {
-        draw_command(&mut scene, command, fit);
-    }
+    let mut limits = LayerLimits::new(render_scene, surface, fit);
+    draw_commands(
+        &mut scene,
+        &mut limits,
+        &render_scene.commands,
+        &render_scene.masks,
+        fit,
+        0,
+    );
     scene
 }
 
+/// Mask artwork can itself contain masked groups; this bounds the recursion
+/// for a hand-written file that would otherwise nest without end.
 #[cfg(feature = "vello-render")]
-fn draw_command(scene: &mut vello::Scene, command: &RenderCommand, fit: Affine) {
-    use vello::kurbo::{Ellipse, Rect, Shape as _};
+const MAX_MASK_DEPTH: usize = 16;
+
+/// How [`draw_commands`] opened a layer, and so how it has to close it.
+#[cfg(feature = "vello-render")]
+enum OpenLayer {
+    Composite,
+    Mask { mask: usize, clip: vello::kurbo::Rect },
+    /// No room for a composite layer: the opacity went into each command.
+    Faded,
+    /// No room for a soft mask: the content is cut along the mask's outline.
+    Outline,
+}
+
+/// The device bounds of what each layer in `ops` holds, in push order.
+#[cfg(feature = "vello-render")]
+fn layer_bounds(ops: &[LayerOp<'_>], fit: Affine) -> Vec<vello::kurbo::Rect> {
+    let mut bounds: Vec<Option<vello::kurbo::Rect>> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for op in ops {
+        match op {
+            LayerOp::Push(_) => {
+                open.push(bounds.len());
+                bounds.push(None);
+            }
+            LayerOp::Draw(command) if !open.is_empty() => {
+                let drawn = command_bounds(command, fit);
+                for index in &open {
+                    let held = &mut bounds[*index];
+                    *held = Some(held.map_or(drawn, |held| held.union(drawn)));
+                }
+            }
+            LayerOp::Draw(_) => {}
+            LayerOp::Pop(_) => {
+                open.pop();
+            }
+        }
+    }
+    bounds.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// The outlines of a mask's artwork as one path in device space, for cutting
+/// along it. Text has no assembled outline here and contributes its box.
+#[cfg(feature = "vello-render")]
+fn mask_outline(mask: &RenderMask, fit: Affine) -> vello::kurbo::BezPath {
+    use vello::kurbo::Shape as _;
+
+    let mut outline = vello::kurbo::BezPath::new();
+    for command in &mask.commands {
+        let transform = command_transform(command, fit);
+        let path = match command.shape {
+            RenderShape::Text { .. } => body_bounds(command, transform).to_path(0.1),
+            _ => transform * shape_path(&command.shape),
+        };
+        outline.extend(path);
+    }
+    outline
+}
+
+/// Walks `commands` with [`layer_ops`], opening and closing group layers.
+///
+/// Every layer is clipped to what it holds, and one that [`LayerLimits`] has
+/// no room for is drawn a cheaper way: a composite fades its commands one by
+/// one, a mask cuts along its outline. Close to right beats the empty frame
+/// vello would produce.
+#[cfg(feature = "vello-render")]
+fn draw_commands(
+    scene: &mut vello::Scene,
+    limits: &mut LayerLimits,
+    commands: &[RenderCommand],
+    masks: &[RenderMask],
+    fit: Affine,
+    depth: usize,
+) {
+    use vello::kurbo::Affine as KAffine;
+    use vello::peniko::{BlendMode, Compose, Fill, Mix};
+
+    let ops = layer_ops(commands);
+    let mut bounds = layer_bounds(&ops, fit).into_iter();
+    // What is open, with the fade that applied outside it.
+    let mut open: Vec<(OpenLayer, f64)> = Vec::new();
+    // Opacity of refused composite layers, still to be applied.
+    let mut fade = 1.0;
+
+    for op in ops {
+        match op {
+            LayerOp::Draw(command) if fade < 1.0 => {
+                draw_command(scene, limits, &faded(command, fade), fit)
+            }
+            LayerOp::Draw(command) => draw_command(scene, limits, command, fit),
+            LayerOp::Push(layer) => {
+                let clip = limits.clip(bounds.next().unwrap_or_default());
+                let outside = fade;
+                let opened = match layer.kind {
+                    RenderLayerKind::Composite {
+                        opacity,
+                        blend_mode,
+                    } => {
+                        if limits.open(clip, 1) {
+                            scene.push_layer(
+                                Fill::NonZero,
+                                BlendMode::new(vello_mix(blend_mode), Compose::SrcOver),
+                                (opacity * fade) as f32,
+                                KAffine::IDENTITY,
+                                &clip,
+                            );
+                            fade = 1.0;
+                            OpenLayer::Composite
+                        } else {
+                            fade *= opacity;
+                            OpenLayer::Faded
+                        }
+                    }
+                    // The content is isolated so the mask, drawn when the
+                    // layer closes, multiplies only the content and not the
+                    // backdrop. The second level is that mask.
+                    RenderLayerKind::Mask { mask } => {
+                        if limits.open(clip, 2) {
+                            scene.push_layer(
+                                Fill::NonZero,
+                                Mix::Normal,
+                                fade as f32,
+                                KAffine::IDENTITY,
+                                &clip,
+                            );
+                            limits.close(1);
+                            fade = 1.0;
+                            OpenLayer::Mask { mask, clip }
+                        } else {
+                            let outline = masks
+                                .get(mask)
+                                .map(|mask| mask_outline(mask, fit))
+                                .unwrap_or_default();
+                            scene.push_clip_layer(Fill::NonZero, KAffine::IDENTITY, &outline);
+                            OpenLayer::Outline
+                        }
+                    }
+                };
+                open.push((opened, outside));
+            }
+            LayerOp::Pop(_) => {
+                let Some((opened, outside)) = open.pop() else {
+                    continue;
+                };
+                fade = outside;
+                match opened {
+                    OpenLayer::Faded => {}
+                    OpenLayer::Outline => scene.pop_layer(),
+                    OpenLayer::Composite => {
+                        scene.pop_layer();
+                        limits.close(1);
+                    }
+                    OpenLayer::Mask { mask, clip } => {
+                        // destination-in: the content keeps the mask's alpha.
+                        scene.push_layer(
+                            Fill::NonZero,
+                            BlendMode::new(Mix::Normal, Compose::DestIn),
+                            1.0,
+                            KAffine::IDENTITY,
+                            &clip,
+                        );
+                        // Reserved when the content layer opened.
+                        limits.open(vello::kurbo::Rect::ZERO, 1);
+                        if let Some(mask) = masks.get(mask) {
+                            if depth < MAX_MASK_DEPTH {
+                                draw_commands(
+                                    scene,
+                                    limits,
+                                    &mask.commands,
+                                    masks,
+                                    fit,
+                                    depth + 1,
+                                );
+                            }
+                        }
+                        scene.pop_layer();
+                        scene.pop_layer();
+                        limits.close(2);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `command` with everything it paints multiplied by `opacity`.
+#[cfg(feature = "vello-render")]
+fn faded(command: &RenderCommand, opacity: f64) -> RenderCommand {
+    let fade = |alpha: &mut u8| *alpha = (*alpha as f64 * opacity).round() as u8;
+    let mut command = command.clone();
+    for fill in &mut command.fills {
+        match fill {
+            RenderPaint::Solid(color) => fade(&mut color.a),
+            RenderPaint::LinearGradient { stops, .. }
+            | RenderPaint::RadialGradient { stops, .. } => {
+                stops.iter_mut().for_each(|stop| fade(&mut stop.color.a))
+            }
+        }
+    }
+    if let Some(stroke) = &mut command.stroke {
+        fade(&mut stroke.color.a);
+    }
+    for shadow in command.shadows.iter_mut().chain(&mut command.inner_shadows) {
+        fade(&mut shadow.color.a);
+    }
+    if let RenderShape::Image { rgba, .. } = &mut command.shape {
+        // Premultiplied, so every channel fades alike.
+        rgba.iter_mut().for_each(fade);
+    }
+    command
+}
+
+#[cfg(feature = "vello-render")]
+fn draw_command(
+    scene: &mut vello::Scene,
+    limits: &mut LayerLimits,
+    command: &RenderCommand,
+    fit: Affine,
+) {
+    use vello::kurbo::Shape as _;
     use vello::peniko::Fill;
 
-    // A clipped command draws inside a layer bounded by the mask shape.
-    //
-    // This is a geometric clip, where the editor composites with `dstIn`
-    // against the mask's alpha (`frame_renderer.dart:479`). For an opaque mask
-    // — which is what a clipping mask normally is — the two agree exactly. A
-    // semi-transparent or gradient-filled mask fades its content in the editor
-    // and clips hard here; that difference is real, and it is recorded in the
-    // capability ledger rather than left to be discovered.
+    // `command.clip` is not read here: a mask arrives as a
+    // `RenderLayerKind::Mask` layer around the command, which masks with the
+    // mask's alpha where the clip could only cut along its outline.
+
     // A non-Normal blend needs its own layer: vello composites a layer against
     // the backdrop, where a bare fill just paints over it.
-    let blended = if command.blend_mode != RenderBlendMode::Normal {
-        scene.push_layer(
-            Fill::NonZero,
-            vello_mix(command.blend_mode),
-            1.0,
-            vello_parent(fit),
-            &vello::kurbo::Rect::new(-1e6, -1e6, 1e6, 1e6),
-        );
-        true
-    } else {
-        false
+    // With no room for one the node paints as Normal.
+    let blended = command.blend_mode != RenderBlendMode::Normal && {
+        let clip = limits.clip(command_bounds(command, fit));
+        let opened = limits.open(clip, 1);
+        if opened {
+            scene.push_layer(
+                Fill::NonZero,
+                vello_mix(command.blend_mode),
+                1.0,
+                vello::kurbo::Affine::IDENTITY,
+                &clip,
+            );
+        }
+        opened
     };
 
-    let clipped = if let Some(clip) = &command.clip {
-        let clip_transform =
-            vello_parent(fit) * vello_parent(clip.parent) * vello_transform(clip.transform);
-        scene.push_layer(
-            Fill::NonZero,
-            vello::peniko::Mix::Normal,
-            1.0,
-            clip_transform,
-            &shape_path(&clip.shape),
-        );
-        true
-    } else {
-        false
-    };
-
-    let transform =
-        vello_parent(fit) * vello_parent(command.parent) * vello_transform(command.transform);
+    let transform = command_transform(command, fit);
 
     // Shadows go down before the shape, so the shape sits on top of them.
     //
@@ -1936,6 +2681,126 @@ fn draw_command(scene: &mut vello::Scene, command: &RenderCommand, fit: Affine) 
             );
         }
     }
+
+    match command.blur {
+        Some(amount) if amount > 0.0 => {
+            draw_blurred_body(scene, limits, command, transform, amount / 2.0)
+        }
+        _ => draw_body(scene, limits, command, transform),
+    }
+
+    if blended {
+        scene.pop_layer();
+        limits.close(1);
+    }
+}
+
+/// The node's own paint, blurred with a gaussian of `sigma` in node space.
+///
+/// The editor blurs through `saveLayer` with `ImageFilter.blur`
+/// (`frame_renderer.dart:890-898`); vello 0.9 has no image filters. Two
+/// approximations, the closer one first:
+///
+/// - A rectangle or circle with one solid fill and nothing else is drawn
+///   with vello's analytic blurred rounded rect — the same gaussian, up to
+///   vello's erf approximation.
+/// - Anything else is drawn as a weighted sum of offset copies
+///   ([`blur_kernel`]), summed with `Compose::Plus` in an isolated layer: a
+///   sampled gaussian. At small radii it matches; at large radii the copies
+///   are half a sigma apart and a hard edge shows faint steps, and vello
+///   accumulates each copy in 8 bits, so the faint outer tail (≈5% of the
+///   weight) is dimmer than the editor's. A frame whose blurs together ask
+///   for more than vello can hold draws fewer copies ([`LayerLimits`]).
+#[cfg(feature = "vello-render")]
+fn draw_blurred_body(
+    scene: &mut vello::Scene,
+    limits: &mut LayerLimits,
+    command: &RenderCommand,
+    transform: vello::kurbo::Affine,
+    sigma: f64,
+) {
+    use vello::kurbo::Affine as KAffine;
+    use vello::peniko::{BlendMode, Compose, Fill, Mix};
+
+    let device_scale = scale_of(transform);
+    if blur_kernel(sigma, device_scale).len() <= 1 {
+        draw_body(scene, limits, command, transform);
+        return;
+    }
+
+    if let Some((rect, radius, color)) = analytic_blur_shape(command) {
+        scene.draw_blurred_rounded_rect(transform, rect, vello_color(color), radius, sigma);
+        return;
+    }
+
+    let kernel = limits.samples(sigma, device_scale);
+    let body = body_bounds(command, transform);
+    let reach = 2.5 * sigma;
+    let blurred = limits.clip(blur_bounds(command, transform, reach));
+    if kernel.len() <= 1 || !limits.open(blurred, 2) {
+        draw_body(scene, limits, command, transform);
+        return;
+    }
+
+    scene.push_layer(Fill::NonZero, Mix::Normal, 1.0, KAffine::IDENTITY, &blurred);
+    for (dx, dy, weight) in kernel {
+        let copy = transform * KAffine::translate((dx, dy));
+        scene.push_layer(
+            Fill::NonZero,
+            BlendMode::new(Mix::Normal, Compose::Plus),
+            weight as f32,
+            KAffine::IDENTITY,
+            &limits.clip(body + (copy.translation() - transform.translation())),
+        );
+        draw_body(scene, limits, command, copy);
+        scene.pop_layer();
+    }
+    scene.pop_layer();
+    limits.close(2);
+}
+
+/// The rectangle, corner radius and colour of a command vello can blur
+/// analytically: a rectangle or a circle with one solid fill, no stroke and
+/// no inner shadow.
+#[cfg(feature = "vello-render")]
+fn analytic_blur_shape(command: &RenderCommand) -> Option<(vello::kurbo::Rect, f64, RenderColor)> {
+    use vello::kurbo::Rect;
+
+    if command.stroke.is_some() || !command.inner_shadows.is_empty() || command.fills.len() != 1 {
+        return None;
+    }
+    let RenderPaint::Solid(color) = command.fills[0] else {
+        return None;
+    };
+    match command.shape {
+        RenderShape::Rectangle {
+            width,
+            height,
+            corner_radius,
+        } => {
+            let rect = Rect::new(0.0, 0.0, width, height).abs();
+            let radius = corner_radius.min(rect.width().min(rect.height()) / 2.0).max(0.0);
+            Some((rect, radius, color))
+        }
+        RenderShape::Ellipse { width, height } if (width - height).abs() <= 1e-9 => {
+            let rect = Rect::new(0.0, 0.0, width, height).abs();
+            Some((rect, rect.width() / 2.0, color))
+        }
+        _ => None,
+    }
+}
+
+/// Fills, inner shadows and stroke: everything a node paints of its own.
+#[cfg(feature = "vello-render")]
+fn draw_body(
+    scene: &mut vello::Scene,
+    limits: &mut LayerLimits,
+    command: &RenderCommand,
+    transform: vello::kurbo::Affine,
+) {
+    use vello::kurbo::{Ellipse, Rect, Shape as _};
+    use vello::peniko::Fill;
+
     match &command.shape {
         RenderShape::Rectangle {
             width,
@@ -1975,12 +2840,12 @@ fn draw_command(scene: &mut vello::Scene, command: &RenderCommand, fit: Affine) 
             let ellipse = Ellipse::from_rect(Rect::new(0.0, 0.0, *width, *height));
             for fill in &command.fills {
                 scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        &vello_brush(fill, ellipse.bounding_box()),
-                        None,
-                        &ellipse,
-                    );
+                    Fill::NonZero,
+                    transform,
+                    &vello_brush(fill, ellipse.bounding_box()),
+                    None,
+                    &ellipse,
+                );
             }
         }
         RenderShape::Text {
@@ -1999,19 +2864,41 @@ fn draw_command(scene: &mut vello::Scene, command: &RenderCommand, fit: Affine) 
                 vello::peniko::Blob::from(font_data.clone()),
                 0,
             );
-            scene
-                .draw_glyphs(&font)
-                .font_size(*font_size as f32)
-                .transform(transform)
-                .brush(&brush)
-                .draw(
-                    Fill::NonZero,
-                    glyphs.iter().map(|glyph| vello::Glyph {
-                        id: glyph.id,
-                        x: glyph.x as f32,
-                        y: glyph.y as f32,
-                    }),
-                );
+            if glyphs.iter().all(|glyph| glyph.rotation == 0.0) {
+                scene
+                    .draw_glyphs(&font)
+                    .font_size(*font_size as f32)
+                    .transform(transform)
+                    .brush(&brush)
+                    .draw(
+                        Fill::NonZero,
+                        glyphs.iter().map(|glyph| vello::Glyph {
+                            id: glyph.id,
+                            x: glyph.x as f32,
+                            y: glyph.y as f32,
+                        }),
+                    );
+            } else {
+                // Text on a path: every glyph turned to its own tangent.
+                for glyph in glyphs {
+                    let placed = transform
+                        * vello::kurbo::Affine::translate((glyph.x, glyph.y))
+                        * vello::kurbo::Affine::rotate(glyph.rotation);
+                    scene
+                        .draw_glyphs(&font)
+                        .font_size(*font_size as f32)
+                        .transform(placed)
+                        .brush(&brush)
+                        .draw(
+                            Fill::NonZero,
+                            std::iter::once(vello::Glyph {
+                                id: glyph.id,
+                                x: 0.0,
+                                y: 0.0,
+                            }),
+                        );
+                }
+            }
         }
         RenderShape::Image {
             width,
@@ -2033,9 +2920,6 @@ fn draw_command(scene: &mut vello::Scene, command: &RenderCommand, fit: Affine) 
         }
         RenderShape::Path { contours, even_odd } => {
             let path = vello_path(contours);
-            if path.area() == 0.0 && command.stroke.is_none() {
-                return;
-            }
             // The authored rule, not a fixed one: an even-odd compound path
             // is how a hole is drawn, and filling it non-zero fills the hole.
             let rule = if *even_odd {
@@ -2043,28 +2927,122 @@ fn draw_command(scene: &mut vello::Scene, command: &RenderCommand, fit: Affine) 
             } else {
                 Fill::NonZero
             };
-            for fill in &command.fills {
-                scene.fill(
-                    rule,
-                    transform,
-                    &vello_brush(fill, path.bounding_box()),
-                    None,
-                    &path,
-                );
+            // A degenerate outline with nothing to stroke draws nothing.
+            if path.area() != 0.0 || command.stroke.is_some() {
+                for fill in &command.fills {
+                    scene.fill(
+                        rule,
+                        transform,
+                        &vello_brush(fill, path.bounding_box()),
+                        None,
+                        &path,
+                    );
+                }
             }
         }
+    }
+
+    for shadow in &command.inner_shadows {
+        draw_inner_shadow(scene, limits, command, shadow, transform);
     }
 
     if let Some(stroke) = &command.stroke {
         stroke_aligned(scene, stroke, transform, &shape_path(&command.shape));
     }
+}
 
-    if clipped {
-        scene.pop_layer();
+/// An inset shadow: the shadow colour inside the shape, minus a blurred copy
+/// of the shape moved by the offset and shrunk by the spread — so the colour
+/// gathers along the edges the offset points away from, the CSS
+/// `inset box-shadow` construction.
+///
+/// The blurred copy is vello's analytic blurred rounded rect: exact for a
+/// rectangle (with its corner radius) and a circle. An ellipse uses a
+/// stadium, and a path, image or text uses its bounding box, as the outer
+/// shadow already does; the result is clipped to the real outline, so the
+/// shadow always stays inside the shape.
+///
+/// The editor does not draw inset shadows as inset: `_paintEffects` ignores
+/// the flag and paints every shadow behind the shape. The runtime draws the
+/// authored intent instead.
+#[cfg(feature = "vello-render")]
+fn draw_inner_shadow(
+    scene: &mut vello::Scene,
+    limits: &mut LayerLimits,
+    command: &RenderCommand,
+    shadow: &RenderShadow,
+    transform: vello::kurbo::Affine,
+) {
+    use vello::kurbo::{Affine as KAffine, Rect, Shape as _};
+    use vello::peniko::{BlendMode, Color, Compose, Fill, Mix};
+
+    let outline = shape_path(&command.shape);
+    let bounds = outline.bounding_box();
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return;
     }
-    if blended {
-        scene.pop_layer();
+    let (rect, radius) = match command.shape {
+        RenderShape::Rectangle {
+            width,
+            height,
+            corner_radius,
+        } => {
+            let rect = Rect::new(0.0, 0.0, width, height).abs();
+            (rect, corner_radius.min(rect.width().min(rect.height()) / 2.0).max(0.0))
+        }
+        RenderShape::Ellipse { width, height } => {
+            let rect = Rect::new(0.0, 0.0, width, height).abs();
+            (rect, rect.width().min(rect.height()) / 2.0)
+        }
+        _ => (bounds, 0.0),
+    };
+    let rule = match command.shape {
+        RenderShape::Path { even_odd: true, .. } => Fill::EvenOdd,
+        _ => Fill::NonZero,
+    };
+    let spread = shadow.spread;
+    let hole = {
+        let inset = rect.inflate(-spread, -spread);
+        if inset.width() <= 0.0 || inset.height() <= 0.0 {
+            Rect::from_center_size(rect.center(), (0.0, 0.0))
+        } else {
+            inset
+        }
+    };
+    let sigma = (shadow.blur / 2.0).max(1e-3);
+    let pad = 3.0 * sigma + shadow.offset_x.abs() + shadow.offset_y.abs() + spread.abs() + 1.0;
+
+    // An isolated layer, not a plain clip: the hole below erases only what
+    // this layer holds.
+    let clip = limits.clip(transform.transform_rect_bbox(bounds));
+    if !limits.open(clip, 2) {
+        return;
     }
+    scene.push_layer(rule, Mix::Normal, 1.0, transform, &outline);
+    scene.fill(
+        Fill::NonZero,
+        transform,
+        vello_color(shadow.color),
+        None,
+        &bounds.inflate(pad, pad),
+    );
+    scene.push_layer(
+        Fill::NonZero,
+        BlendMode::new(Mix::Normal, Compose::DestOut),
+        1.0,
+        KAffine::IDENTITY,
+        &clip,
+    );
+    scene.draw_blurred_rounded_rect(
+        transform * KAffine::translate((shadow.offset_x, shadow.offset_y)),
+        hole,
+        Color::BLACK,
+        (radius - spread).max(0.0),
+        sigma,
+    );
+    scene.pop_layer();
+    scene.pop_layer();
+    limits.close(2);
 }
 
 /// Strokes `outline`, on the side the author asked for.
@@ -2083,7 +3061,7 @@ fn stroke_aligned(
     outline: &vello::kurbo::BezPath,
 ) {
     use vello::kurbo::Shape as _;
-    use vello::peniko::{Fill, Mix};
+    use vello::peniko::Fill;
 
     // The trim cuts only the line; the alignment clip below keeps the whole
     // outline, so an inside stroke stays inside wherever it is cut.
@@ -2124,7 +3102,8 @@ fn stroke_aligned(
         _ => Fill::NonZero,
     };
 
-    scene.push_layer(rule, Mix::Normal, 1.0, transform, &clip);
+    // A plain clip, which takes a blend level only in the tiles on its edge.
+    scene.push_clip_layer(rule, transform, &clip);
     scene.stroke(
         &vello_stroke(&doubled),
         transform,
@@ -2136,18 +3115,18 @@ fn stroke_aligned(
 }
 
 /// Arc-length accuracy for trimming, in user-space units.
-#[cfg(feature = "vello-render")]
+#[cfg(any(feature = "vello-render", feature = "web-runtime"))]
 const TRIM_ACCURACY: f64 = 1e-3;
 
 /// `outline` cut down to the spans `stroke`'s trim draws (issue #158), each
 /// subpath trimmed on its own. `None` when the trim is neutral and the
 /// outline should be stroked as it is.
-#[cfg(feature = "vello-render")]
+#[cfg(any(feature = "vello-render", feature = "web-runtime"))]
 pub fn trim_outline(
-    outline: &vello::kurbo::BezPath,
+    outline: &kurbo::BezPath,
     stroke: &RenderStroke,
-) -> Option<vello::kurbo::BezPath> {
-    use vello::kurbo::{BezPath, ParamCurveArclen, PathEl, PathSeg};
+) -> Option<kurbo::BezPath> {
+    use kurbo::{BezPath, ParamCurveArclen, PathEl, PathSeg};
 
     if !stroke.is_trimmed() {
         return None;
@@ -2195,16 +3174,16 @@ pub fn trim_outline(
 
 /// Appends the part of `segments` between arc lengths `from` and `to`,
 /// starting a new subpath when `start_new`, else continuing the current one.
-#[cfg(feature = "vello-render")]
+#[cfg(any(feature = "vello-render", feature = "web-runtime"))]
 fn append_arc_range(
-    out: &mut vello::kurbo::BezPath,
-    segments: &[vello::kurbo::PathSeg],
+    out: &mut kurbo::BezPath,
+    segments: &[kurbo::PathSeg],
     lengths: &[f64],
     from: f64,
     to: f64,
     start_new: bool,
 ) {
-    use vello::kurbo::{ParamCurve, ParamCurveArclen, PathSeg};
+    use kurbo::{ParamCurve, ParamCurveArclen, PathSeg};
 
     let mut needs_move = start_new;
     let mut cursor = 0.0;
@@ -2263,24 +3242,25 @@ fn vello_mix(mode: RenderBlendMode) -> vello::peniko::Mix {
 }
 
 #[cfg(feature = "vello-render")]
-fn vello_parent(parent: Affine) -> vello::kurbo::Affine {
+pub(super) fn vello_parent(parent: Affine) -> vello::kurbo::Affine {
     vello::kurbo::Affine::new(parent)
 }
 
 #[cfg(feature = "vello-render")]
-fn vello_transform(transform: RenderTransform) -> vello::kurbo::Affine {
+pub(super) fn vello_transform(transform: RenderTransform) -> vello::kurbo::Affine {
     use vello::kurbo::{Affine, Vec2};
 
     Affine::translate(Vec2::new(transform.x, transform.y))
         * Affine::translate(Vec2::new(transform.anchor_x, transform.anchor_y))
         * Affine::rotate(transform.rotation)
+        * Affine::new(skew_affine(transform.skew_x, transform.skew_y))
         * Affine::scale_non_uniform(transform.scale_x, transform.scale_y)
         * Affine::translate(Vec2::new(-transform.anchor_x, -transform.anchor_y))
 }
 
-#[cfg(feature = "vello-render")]
-fn vello_path(contours: &[RenderPathContour]) -> vello::kurbo::BezPath {
-    use vello::kurbo::BezPath;
+#[cfg(any(feature = "vello-render", feature = "web-runtime"))]
+pub(crate) fn vello_path(contours: &[RenderPathContour]) -> kurbo::BezPath {
+    use kurbo::BezPath;
 
     let mut path = BezPath::new();
     for (contour, decomposed) in contours.iter().zip(path_segments(contours)) {
@@ -2351,7 +3331,7 @@ fn vello_stroke(stroke: &RenderStroke) -> vello::kurbo::Stroke {
 ///
 /// The same composition `vello_transform` builds, without the vello feature —
 /// skinning has to work on every backend, and on none at all in tests.
-fn render_affine(transform: RenderTransform) -> Affine {
+pub(crate) fn render_affine(transform: RenderTransform) -> Affine {
     use crate::hierarchy::multiply;
 
     let translate = |x: f64, y: f64| -> Affine { [1.0, 0.0, 0.0, 1.0, x, y] };
@@ -2360,6 +3340,9 @@ fn render_affine(transform: RenderTransform) -> Affine {
     let mut affine = translate(transform.x, transform.y);
     affine = multiply(affine, translate(transform.anchor_x, transform.anchor_y));
     affine = multiply(affine, [cos, sin, -sin, cos, 0.0, 0.0]);
+    if transform.skew_x != 0.0 || transform.skew_y != 0.0 {
+        affine = multiply(affine, skew_affine(transform.skew_x, transform.skew_y));
+    }
     affine = multiply(
         affine,
         [transform.scale_x, 0.0, 0.0, transform.scale_y, 0.0, 0.0],
@@ -2390,9 +3373,9 @@ fn skinning_space(
 }
 
 /// The mask's outline as a path, in its own local space.
-#[cfg(feature = "vello-render")]
-fn shape_path(shape: &RenderShape) -> vello::kurbo::BezPath {
-    use vello::kurbo::{Ellipse, Rect, Shape as _};
+#[cfg(any(feature = "vello-render", feature = "web-runtime"))]
+pub(crate) fn shape_path(shape: &RenderShape) -> kurbo::BezPath {
+    use kurbo::{Ellipse, Rect, Shape as _};
 
     match shape {
         RenderShape::Rectangle {
@@ -2422,7 +3405,7 @@ fn shape_path(shape: &RenderShape) -> vello::kurbo::BezPath {
         // because there is no assembled outline to clip with. An empty path
         // here would clip the content away entirely, which is the opposite of
         // the intended fallback.
-        RenderShape::Text { .. } => vello::kurbo::BezPath::new(),
+        RenderShape::Text { .. } => kurbo::BezPath::new(),
     }
 }
 

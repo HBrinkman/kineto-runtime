@@ -43,6 +43,65 @@ function runFixture(fixture) {
         }
         break;
       }
+      case "pointerMoved": {
+        const fired = player.pointerMoved(step.x, step.y);
+        if (step.expectFired !== undefined && fired !== step.expectFired) {
+          throw new Error(
+            `${fixture.id}: expected ${step.expectFired} listeners to fire on move, got ${fired}`,
+          );
+        }
+        break;
+      }
+      case "pause":
+        player.pause();
+        break;
+      case "play":
+        player.play();
+        break;
+      case "selectAnimation": {
+        let error = null;
+        try {
+          player.selectAnimation(step.animationId);
+        } catch (thrown) {
+          error = String(thrown);
+        }
+        if ((step.expectError ?? null) !== error) {
+          throw new Error(
+            `${fixture.id}: selectAnimation(${step.animationId}) expected error ${step.expectError ?? null}, got ${error}`,
+          );
+        }
+        break;
+      }
+      case "expectPlaying":
+        expectEqual(fixture, "isPlaying", player.isPlaying(), step.value);
+        break;
+      case "expectStateMachines":
+        expectEqual(fixture, "stateMachines", player.stateMachines(), step.expect);
+        break;
+      case "expectMachineInputs":
+        expectEqual(
+          fixture,
+          "machineInputs",
+          player.machineInputs(step.stateMachineId),
+          step.expect,
+        );
+        break;
+      case "expectAnimationIds":
+        expectEqual(
+          fixture,
+          "animations",
+          player.animations().map((clip) => clip.id),
+          step.expect,
+        );
+        break;
+      case "expectAudioAssets":
+        expectEqual(
+          fixture,
+          "audioAssets",
+          player.audioAssets().map(({ assetId, fileName }) => ({ assetId, fileName })),
+          step.expect,
+        );
+        break;
       case "setNumber":
         player.setNumber(step.stateMachineId, step.inputName, step.value);
         break;

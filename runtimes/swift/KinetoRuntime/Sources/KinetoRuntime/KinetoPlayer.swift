@@ -43,6 +43,20 @@ public final class KinetoPlayer {
         handle = loaded
     }
 
+    /// Wraps a player someone else loaded, taking a reference of its own.
+    ///
+    /// For a host that holds a raw C ABI handle, such as the Flutter plugin,
+    /// and wants the audio director and timeline audio this package provides.
+    /// The handle is retained here and released when this object goes, so
+    /// the caller's own reference is unaffected.
+    public init(retaining handle: OpaquePointer) throws {
+        let status = kineto_retain(handle)
+        guard isOk(status) else {
+            throw KinetoRuntimeError.loadFailed(status, "Unable to retain the player")
+        }
+        self.handle = handle
+    }
+
     deinit {
         if let handle {
             kineto_destroy(handle)
@@ -89,13 +103,16 @@ public final class KinetoPlayer {
         }
     }
 
-    /// A pointer *move* — a drag rather than a tap.
+    /// A pointer *move* — a drag, or a mouse/trackpad hovering.
     ///
-    /// Fires no listeners: a move is continuous input, not a discrete event.
     /// It drives what reads the pointer continuously — following targets,
     /// extent-dragged bindings, pointer-sourced inputs. Without it a following
     /// target only updates on tap, so "look at my finger" means "look where I
     /// last tapped" (issue #111).
+    ///
+    /// It also moves the engine's hover set: Pointer Enter and Exit listeners
+    /// fire as the pointer crosses a subject's edge. Send `.exit` through
+    /// `pointerEvent` when a touch lifts or the pointer leaves the view.
     public func pointerMoved(x: Double, y: Double) throws {
         try withHandle { handle in
             try check(kineto_pointer_moved(handle, x, y))
@@ -535,6 +552,11 @@ public final class KinetoPlayerViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         configureErrorLabel()
+        // iPadOS pointer (mouse, trackpad) and Apple Pencil hover: a move with
+        // nothing pressed, so Pointer Enter/Exit fire without a tap.
+        view.addGestureRecognizer(
+            UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+        )
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -562,30 +584,74 @@ public final class KinetoPlayerViewController: UIViewController {
     /// or react. Optional: the machine drives itself either way.
     public var onPointerEvent: ((KinetoPlayer.PointerEvent, Int) -> Void)?
 
+    /// Whether a touch or click is down, so a hover ending under a press is
+    /// not read as the pointer leaving.
+    private var isTouchDown = false
+
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        isTouchDown = true
         deliver(.down, touches)
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        guard let touch = touches.first, let point = documentPoint(of: touch) else {
+        guard let touch = touches.first else {
             return
         }
-        // A drag drives, it does not fire: there is no Move listener.
-        try? player.pointerMoved(x: point.x, y: point.y)
+        // A drag drives, and fires Enter/Exit as it crosses a subject's edge.
+        moved(to: touch.location(in: view))
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        deliver(.up, touches)
+        release(touches)
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
         // A cancelled touch is an "up" as far as the machine is concerned:
         // leaving a pointer-down listener latched would strand the state.
+        release(touches)
+    }
+
+    private func release(_ touches: Set<UITouch>) {
+        isTouchDown = false
         deliver(.up, touches)
+        // A lifted finger is no longer over anything: end the hover so an
+        // Enter effect does not stick. A pointer click (mouse, trackpad) is
+        // still over what it released on; the hover recognizer goes on
+        // tracking it.
+        if touches.first?.type != .indirectPointer {
+            deliver(.exit, touches)
+        }
+    }
+
+    @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
+        handleHover(recognizer.state, at: recognizer.location(in: view))
+    }
+
+    /// The hover recognizer's work, apart so tests can drive it.
+    func handleHover(_ state: UIGestureRecognizer.State, at location: CGPoint) {
+        switch state {
+        case .began, .changed:
+            moved(to: location)
+        case .ended, .cancelled, .failed:
+            if !isTouchDown {
+                deliver(.exit, at: location)
+            }
+        default:
+            break
+        }
+    }
+
+    private func moved(to location: CGPoint) {
+        guard let point = documentPoint(of: location) else {
+            return
+        }
+        try? player.pointerMoved(x: point.x, y: point.y)
+        // An Enter or Exit listener may have fired a sound.
+        audio?.pump(player)
     }
 
     /// A touch, in the document's own coordinates.
@@ -598,8 +664,7 @@ public final class KinetoPlayerViewController: UIViewController {
     /// this multiplied by the scale and stopped. Every touch has been landing
     /// where the artwork is not ever since, which reads as "the target does
     /// not react".
-    private func documentPoint(of touch: UITouch) -> (x: Double, y: Double)? {
-        let point = touch.location(in: view)
+    private func documentPoint(of point: CGPoint) -> (x: Double, y: Double)? {
         let scale = (view as? KinetoMetalView)?.metalLayer.contentsScale
             ?? view.window?.screen.scale
             ?? 1
@@ -618,7 +683,14 @@ public final class KinetoPlayerViewController: UIViewController {
 
     /// Hands a touch to the runtime in document coordinates.
     private func deliver(_ event: KinetoPlayer.PointerEvent, _ touches: Set<UITouch>) {
-        guard let touch = touches.first, let point = documentPoint(of: touch) else {
+        guard let touch = touches.first else {
+            return
+        }
+        deliver(event, at: touch.location(in: view))
+    }
+
+    private func deliver(_ event: KinetoPlayer.PointerEvent, at location: CGPoint) {
+        guard let point = documentPoint(of: location) else {
             return
         }
         do {

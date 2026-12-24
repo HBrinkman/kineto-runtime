@@ -188,6 +188,16 @@ impl<'a> LayerGraph<'a> {
         let sm_state = self.states().iter().find(|s| s.id() == active_id)?;
         Some((sm_state.clip_id(), state.source_state_elapsed_seconds))
     }
+
+    /// The state `id` names in this layer's own graph.
+    pub fn find_state(&self, id: &str) -> Option<format::SMState<'a>> {
+        self.states().iter().find(|state| state.id() == id)
+    }
+
+    /// The transition `id` names in this layer's own graph.
+    pub fn find_transition(&self, id: &str) -> Option<format::SMTransition<'a>> {
+        find_transition(*self, id)
+    }
 }
 
 /// Every layer of `machine`, bottom-first: the base layer, then the layers
@@ -239,8 +249,17 @@ impl SmEvaluator {
 
         if let Some(active_transition_id) = state.active_transition_id.as_deref() {
             if let Some(transition) = find_transition(machine, active_transition_id) {
-                let (next_state, next_inputs) =
-                    TransitionManager::advance(state, transition, input_values, delta_seconds);
+                let speeds = (
+                    speed_of(graph, transition.from_state_id()),
+                    speed_of(graph, transition.to_state_id()),
+                );
+                let (next_state, next_inputs) = TransitionManager::advance(
+                    state,
+                    transition,
+                    input_values,
+                    delta_seconds,
+                    speeds,
+                );
                 return SmAdvanceResult {
                     state: next_state,
                     input_values: next_inputs,
@@ -251,7 +270,8 @@ impl SmEvaluator {
         }
 
         let active_id = resolve_active_id(machine, state.active_state_id.as_deref());
-        let elapsed = state.source_state_elapsed_seconds + delta_seconds;
+        let elapsed = state.source_state_elapsed_seconds
+            + delta_seconds * speed_of(graph, &active_id);
 
         let matched = first_match(machine, &active_id, input_values, elapsed);
         let Some(transition) = matched else {
@@ -296,6 +316,13 @@ impl SmEvaluator {
             fired_audio_event_ids: fired_audio,
         }
     }
+}
+
+/// How fast a state's own clock runs, as in the editor's `_speedOf`.
+fn speed_of(graph: LayerGraph<'_>, state_id: &str) -> f64 {
+    graph
+        .find_state(state_id)
+        .map_or(1.0, |state| (state.speed() as f64).max(0.0))
 }
 
 /// The sounds a transition fires when it starts (issue #111).

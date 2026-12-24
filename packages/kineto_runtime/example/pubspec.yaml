@@ -28,3 +28,5 @@ flutter:
     - assets/sample.kvk
     - assets/pointer_binding.kvk
     - assets/parity/
+    - assets/gallery/
+    - assets/sounds/

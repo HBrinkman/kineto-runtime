@@ -49,6 +49,7 @@ try {
   const initialPlaybackState = await readPlaybackState(page);
   await page.waitForTimeout(800);
   const advancedPlaybackState = await readPlaybackState(page);
+  await playGallery(page, messages);
   await browser.close();
 
   if (!bridgeReady) throw new Error("Kineto web bridge was not registered");
@@ -71,6 +72,38 @@ try {
   console.log("✓ Flutter web smoke passed");
 } finally {
   await new Promise((resolveClose) => server.close(resolveClose));
+}
+
+/** Opens every document of the example gallery and taps the like button. */
+async function playGallery(page, messages) {
+  const titles = await page.evaluate(async () => {
+    // Flutter draws its own widgets; the semantics tree makes them clickable.
+    document.querySelector("flt-semantics-placeholder")?.click();
+    const response = await fetch("assets/assets/gallery/gallery.json");
+    return (await response.json()).map((entry) => entry.title);
+  });
+  const canvas = page.locator("canvas[id^='kineto-runtime-canvas-']").last();
+  for (const title of titles) {
+    await page.locator(`flt-semantics[aria-label="${title}"]`).click({ force: true, timeout: 5000 });
+    await page.waitForTimeout(500);
+    const colors = await canvas.evaluate((element) => {
+      const { data } = element.getContext("2d").getImageData(0, 0, element.width, element.height);
+      const seen = new Set();
+      for (let index = 0; index < data.length; index += 4 * 97) {
+        seen.add((data[index] << 16) | (data[index + 1] << 8) | data[index + 2]);
+      }
+      return seen.size;
+    });
+    if (colors < 4) throw new Error(`Gallery document ${title} drew ${colors} colours`);
+    if (title !== "Buttons") continue;
+    const box = await canvas.boundingBox();
+    // The heart, in the document's 800x600 space.
+    await page.mouse.click(box.x + (270 / 800) * box.width, box.y + (290 / 600) * box.height);
+    await page.waitForTimeout(600);
+    if (!messages.some((message) => message.includes("state heart-liked"))) {
+      throw new Error("Tapping the heart did not reach its state");
+    }
+  }
 }
 
 function createStaticServer(baseDir) {

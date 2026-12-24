@@ -16,6 +16,7 @@ const types = {
   ".wasm": "application/wasm",
   ".kvk": "application/octet-stream",
   ".json": "application/json",
+  ".wav": "audio/wav",
 };
 
 const server = createServer((request, response) => {

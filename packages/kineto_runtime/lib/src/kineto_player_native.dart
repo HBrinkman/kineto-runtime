@@ -108,8 +108,10 @@ final class KinetoPlayer implements ffi.Finalizable {
     }
   }
 
-  /// A drag rather than a tap: fires no listeners, drives what follows the
-  /// pointer.
+  /// A drag, or a mouse/stylus hovering: drives what follows the pointer and
+  /// fires Pointer Enter/Exit listeners as it crosses a subject's edge. Send
+  /// [KinetoPointerEvent.exit] through [pointerEvent] when a touch lifts or
+  /// the pointer leaves the view.
   void pointerMoved(double x, double y) {
     _check(
       KinetoStatus.fromCode(_bindings.pointerMoved(_checkedHandle(), x, y)),

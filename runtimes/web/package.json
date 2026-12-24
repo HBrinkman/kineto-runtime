@@ -14,6 +14,8 @@
     "test:parity": "node ../parity/run_wasm_parity.mjs",
     "test:opacity": "node ../parity/run_web_opacity.mjs",
     "test:ik-carrier": "node ../parity/run_web_ik_carrier.mjs",
+    "test:pixels": "node ../parity/run_web_pixels.mjs",
+    "test:canvas-opacity": "node ../parity/run_wasm_canvas_opacity.mjs",
     "test:flutter-web-smoke": "node ../parity/run_flutter_web_smoke.mjs"
   },
   "devDependencies": {

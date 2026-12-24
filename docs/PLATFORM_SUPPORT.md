@@ -24,10 +24,10 @@ GPU drivers.
 | --- | --- | --- | --- | --- |
 | Engine (Rust) | `engine/kineto_engine` | vello scene building (`vello-render`) | Host; CI workflow | source |
 | Web | `runtimes/web` | Canvas 2D fallback (no WebGPU yet) | Host (wasm parity in Node); `examples/web` plays and draws in headless Chromium with no console errors; CI workflow | committed wasm, file dependency |
-| Flutter web | `packages/kineto_runtime` | Canvas 2D via the web runtime | Package: a new app on the staged package builds for web with the wasm bundled unchanged. Rendering in a browser not checked through Flutter here (`runtimes/parity/run_flutter_web_smoke.mjs` not run); the plain web example draws in headless Chromium | path or git dependency; staged pub package |
+| Flutter web | `packages/kineto_runtime` | Canvas 2D via the web runtime | Package: a new app on the staged package builds for web with the wasm bundled unchanged. `runtimes/parity/run_flutter_web_smoke.mjs` draws every gallery document in headless Chromium and taps one (local run, 2026-12-24) | path or git dependency; staged pub package |
 | iOS (Swift) | `Package.swift` (root), `runtimes/swift/KinetoRuntime` | Metal via wgpu/vello | Package: the distribution zip and the root package link into new consumer packages for device and simulator; the package's own tests and `examples/ios-swiftui` build for both. XCTests not run here (CI runs them on a simulator). Upstream simulator for logic | local Swift package after `scripts/bootstrap.sh ios`; zip binary target after a release |
 | Flutter iOS | `packages/kineto_runtime` | Metal platform view | Package: a new app on the staged package builds for device (release, Swift Package Manager and CocoaPods; all FFI symbols linked) and simulator. Upstream simulator for logic; rendering **not proven** | path dependency on a built clone; staged pub package |
-| Android (Kotlin) | `runtimes/android/KinetoRuntime` | Vulkan/GLES via wgpu/vello | Compile: library (AAR) and `sample` APK build. Upstream emulator | Gradle module after `scripts/bootstrap.sh android` |
+| Android (Kotlin) | `runtimes/android/KinetoRuntime` | Vulkan/GLES via wgpu/vello | Compile: library (AAR) and `sample` APK build. Emulator (local run, 2026-12-24): the library's and the sample's device tests, including every gallery document drawn | Gradle module after `scripts/bootstrap.sh android` |
 | Flutter Android | `packages/kineto_runtime` | native `SurfaceView` | Package: a new app on the staged package builds an APK with both ABIs. Upstream emulator | path dependency on a built clone; staged pub package |
 | Flutter desktop (macOS/Linux) | `packages/kineto_runtime` | none: FFI logic only, `unsupported` for views | Host (macOS) Dart tests; CI workflow (Linux) | path dependency |
 | Windows, tvOS, visionOS, Mac Catalyst, macOS native | — | — | none | not supported |
@@ -53,14 +53,13 @@ Flutter runners read the same table but were not run here).
 
 ## Known limits
 
-- Audio: a `.kvk` carries no audio bytes. Every runtime reports which sound
-  fired; the iOS Swift package includes a player for it (`KinetoAudioDirector`),
-  Android, Flutter and web leave playback to the host.
+- Audio: a `.kvk` carries no audio bytes, so the app ships the files. The Swift
+  and Android packages play them with `KinetoAudioDirector`, the Flutter view
+  with `sounds:`. Plain web reports which sound fired and leaves playback to
+  the page. Playback was not listened to on a device.
 - Android: a transparent document shows black (`SurfaceView` is opaque). The
   first surface compiles GPU pipelines on the main thread; the cost on real
   devices is unmeasured.
-- Web: no `pointerMoved`, state-machine/input listing, `selectAnimation` or
-  `pause` yet (see `runtimes/web/README.md`).
 - A view on any platform reports a renderer failure rather than crashing; there
   is no fallback renderer.
 - The staged Swift zip and Flutter package carry the Rust crates' license

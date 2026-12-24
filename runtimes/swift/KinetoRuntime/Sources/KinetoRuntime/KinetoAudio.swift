@@ -366,6 +366,13 @@ public final class KinetoTimelineAudio {
     private let factory: KinetoSoundFactory
     private var voices: [String: KinetoSound] = [:]
 
+    /// Where each clip was on the last `sync`.
+    private var positions: [String: TimeInterval] = [:]
+
+    /// How far back a clip must move to count as a jump: more than one frame
+    /// of a timeline playing in reverse, less than any loop worth hearing.
+    private static let rewind: TimeInterval = 0.1
+
     public init(
         library: KinetoAudioLibrary = KinetoAudioLibrary(),
         factory: KinetoSoundFactory = KinetoAVAudioSoundFactory()
@@ -398,12 +405,16 @@ public final class KinetoTimelineAudio {
         }
 
         for clip in clips {
+            let previous = positions.updateValue(clip.sourcePosition, forKey: clip.trackID)
             if let voice = voices[clip.trackID] {
                 voice.setVolume(clip.volume)
                 // A playhead jump shows up as drift; ordinary playback does
                 // not, because the player advances on its own.
+                // A loop shorter than the tolerance never drifts past it, so
+                // the clip's own step back counts as a jump too.
+                let rewound = previous.map { clip.sourcePosition < $0 - Self.rewind } ?? false
                 if let position = voice.currentPosition,
-                   abs(position - clip.sourcePosition) > driftTolerance {
+                   rewound || abs(position - clip.sourcePosition) > driftTolerance {
                     // Stop before seeking, then start again. Moving the
                     // playhead of a *sounding* AVAudioPlayer clicks; the jump
                     // that got us here is usually a loop, where a clean

@@ -114,8 +114,8 @@ class HostSmokeTest {
 
     @Test
     fun aRunningAnimationChangesThePixels() {
-        // animated_sample.kvk loops opacity and positionX on one box.
-        launch("animated_sample.kvk").use { scenario ->
+        // Four balls cross the document, over and over.
+        launch("gallery/motion.kvk").use { scenario ->
             val view = scenario.playerView()
             assertTrue("the frame never changed in 5s", frameChanges(view, waitForContent(view)))
         }
@@ -151,7 +151,12 @@ class HostSmokeTest {
             // The player runs on the main thread's frame loop, so drain what it
             // has already reported before the tap we are measuring.
             lateinit var player: KinetoPlayer
-            scenario.onActivity { player = it.player!! }
+            scenario.onActivity {
+                player = it.player!!
+                // The sample's audio director takes every fired event to play it.
+                // Detach it so the event is still there to read.
+                it.playerView.audio = null
+            }
             player.takeFiredAudioEvents()
 
             tap(view, view.width / 2f, view.height / 2f)
@@ -166,7 +171,10 @@ class HostSmokeTest {
             val view = scenario.playerView()
             waitForContent(view)
             lateinit var player: KinetoPlayer
-            scenario.onActivity { player = it.player!! }
+            scenario.onActivity {
+                player = it.player!!
+                it.playerView.audio = null
+            }
             player.takeFiredAudioEvents()
 
             tap(view, 4f, 4f)
@@ -276,9 +284,14 @@ class HostSmokeTest {
                 event.recycle()
             }
             instrumentation.runOnMainSync {
-                // Leaving a pointer-down latched would strand the state.
+                // Leaving a pointer-down latched would strand the state, and so
+                // would leaving the finger hovering: a lift is an up, then an exit.
                 assertEquals(
-                    listOf(KinetoPlayer.PointerEvent.DOWN, KinetoPlayer.PointerEvent.UP),
+                    listOf(
+                        KinetoPlayer.PointerEvent.DOWN,
+                        KinetoPlayer.PointerEvent.UP,
+                        KinetoPlayer.PointerEvent.EXIT,
+                    ),
                     fired,
                 )
             }
@@ -313,6 +326,65 @@ class HostSmokeTest {
                 assertEquals(null, it.player)
                 assertFalse(it.isFinishing)
             }
+        }
+    }
+
+    private fun launchGallery(file: String): ActivityScenario<GalleryActivity> {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), GalleryActivity::class.java)
+            .putExtra(GalleryActivity.EXTRA_FILE, file)
+        return ActivityScenario.launch(intent)
+    }
+
+    private fun ActivityScenario<GalleryActivity>.galleryLog(): String {
+        lateinit var text: String
+        onActivity { text = it.log.text.toString() }
+        return text
+    }
+
+    private fun ActivityScenario<GalleryActivity>.galleryView(): KinetoPlayerView {
+        lateinit var view: KinetoPlayerView
+        onActivity { view = it.playerView }
+        return view
+    }
+
+    @Test
+    fun everyGalleryDocumentReachesTheScreen() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val files = context.assets.list("gallery")!!.filter { it.endsWith(".kvk") }
+        assertTrue("the sample ships ${files.size} documents", files.size >= 7)
+        for (file in files) {
+            launchGallery(file).use { scenario ->
+                val view = scenario.galleryView()
+                val frame = waitForContent(view)
+                assertTrue("$file drew ${frame.distinctColors()} colours", frame.distinctColors() > 3)
+                scenario.onActivity { assertEquals(file, null, it.playerView.lastError) }
+                save(frame, file)
+            }
+        }
+    }
+
+    /** Kept in the app's files, so a run can be looked at: `adb exec-out run-as`. */
+    private fun save(frame: Bitmap, file: String) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        context.openFileOutput("$file.png", 0).use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun aTapInTheGalleryChangesTheStateAndPlaysTheAppsSound() {
+        launchGallery("button.kvk").use { scenario ->
+            val view = scenario.galleryView()
+            waitForContent(view)
+            // The heart's middle in the 800x600 document, which is fitted and centred.
+            val scale = minOf(view.width / 800f, view.height / 600f)
+            tap(view, view.width / 2f + (270 - 400) * scale, view.height / 2f + (290 - 300) * scale)
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            var log = scenario.galleryLog()
+            while ("state heart-liked" !in log && SystemClock.uptimeMillis() < deadline) {
+                SystemClock.sleep(100)
+                log = scenario.galleryLog()
+            }
+            assertTrue(log, "state heart-liked" in log)
+            assertTrue(log, "sound pop.wav" in log)
         }
     }
 

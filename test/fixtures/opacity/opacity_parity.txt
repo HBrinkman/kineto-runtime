@@ -1,0 +1,7 @@
+# Node opacity parity (issue #386): the straight RGB over
+# white at each square centre (x y r g b). Written by
+# test/tool/opacity_parity_fixture_test.dart.
+half 10 10 255 127 127
+nested 30 10 191 191 255
+fade 10 30 192 255 192
+solid 30 30 0 0 0

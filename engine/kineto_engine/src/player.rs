@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::animation::blend::{blend_ordered, mix_samples, LayerSample};
+use crate::animation::rest_values::rest_values_for;
 use crate::animation::{evaluate_animation, static_property_key, NodeOverrides, PropertyValue};
 use crate::bindings::apply_bindings;
 use crate::bones::ik_evaluator::evaluate_skeletal_from_fk;
@@ -125,6 +126,11 @@ pub struct KinetoPlayer {
     /// firing a sound means *telling the host*. Buffered rather than returned
     /// from `advance`, because a listener fires one outside any tick.
     fired_audio_event_ids: Vec<String>,
+    /// The subjects the pointer is over right now: the hit subject and every
+    /// group around it, innermost first. Pointer Enter and Exit are edges of
+    /// this set, so the engine has to remember it — hit testing where the
+    /// pointer is *now* can never find the subject it just left.
+    hovered: Vec<String>,
 }
 
 impl KinetoPlayer {
@@ -139,6 +145,7 @@ impl KinetoPlayer {
         Ok(Self {
             bytes,
             fired_audio_event_ids: Vec::new(),
+            hovered: Vec::new(),
             active_animation_id: None,
             follow_desired: HashMap::new(),
             follow_position: HashMap::new(),
@@ -346,16 +353,29 @@ impl KinetoPlayer {
     /// This is the whole point of listeners: a tap drives an input without the
     /// host knowing which input, or that there is a state machine at all.
     /// Returns the ids of the listeners that fired.
+    ///
+    /// Enter and Exit are edges of the hover set the engine keeps, not hit
+    /// tests at the event's point (the point an Exit arrives at is, by
+    /// definition, no longer over the subject it leaves):
+    ///
+    /// - `PointerDown` first moves the hover to the point — firing Exit for
+    ///   what it left and Enter for what it reached — then fires Down there.
+    ///   A finger that lands on a button has entered it.
+    /// - `PointerUp` fires Up where the pointer is; the hover stays, because a
+    ///   mouse button released over a button is still over it.
+    /// - `PointerEnter` is "the pointer arrived here": the same as a move.
+    /// - `PointerExit` is "the pointer is gone" — a touch lifted, or a mouse
+    ///   left the view. Everything hovered fires Exit and the set empties, so
+    ///   a hover effect never sticks after the finger that caused it lifts.
+    ///
+    /// Moves between those go through [`Self::pointer_moved`].
     pub fn pointer_event(
         &mut self,
         event: format::ListenerEventKind,
         x: f64,
         y: f64,
     ) -> Result<Vec<String>, format::InvalidFlatbuffer> {
-        let subject = match self.hit_test_targets(x, y)? {
-            Some(target_id) => Some(target_id),
-            None => self.hit_test_document_point(x, y)?.map(|hit| hit.node_id),
-        };
+        let subjects = self.subjects_at(x, y)?;
         // Pointer-driven number inputs take the cursor's normalised position,
         // whether or not it landed on anything. The editor drives them from
         // the canvas box (`preview_pointer_drive.dart:255-266`); the runtime
@@ -382,10 +402,104 @@ impl KinetoPlayer {
             self.aim_following_targets(x, y)?;
         }
 
-        let Some(subject) = subject else {
-            return Ok(Vec::new());
-        };
+        match event {
+            format::ListenerEventKind::PointerExit => {
+                let left = std::mem::take(&mut self.hovered);
+                self.fire_listeners(&left, format::ListenerEventKind::PointerExit)
+            }
+            format::ListenerEventKind::PointerEnter => self.move_hover(subjects),
+            format::ListenerEventKind::PointerDown => {
+                let mut fired = self.move_hover(subjects.clone())?;
+                fired.extend(self.fire_listeners(&subjects, event)?);
+                Ok(fired)
+            }
+            _ => self.fire_listeners(&subjects, event),
+        }
+    }
 
+    /// What the pointer is over at a document point: the hit subject, then
+    /// every group around it, innermost first. Empty over nothing.
+    ///
+    /// Artwork nobody listens to is transparent to the pointer: a label or an
+    /// icon drawn over a button leaves the button tappable. So the subject is
+    /// the topmost hit that has a listener, on itself or on a group around it.
+    ///
+    /// A tap on a node is also a tap on every group around it: a listener on
+    /// a group fires for any of its children, which is how a whole character
+    /// or a button made of several shapes is made tappable — and hovering a
+    /// child is hovering its group.
+    fn subjects_at(&self, x: f64, y: f64) -> Result<Vec<String>, format::InvalidFlatbuffer> {
+        let document = self.document()?;
+        let parents = crate::hierarchy::parent_map(&document);
+        let with_groups = |subject: String| {
+            let mut subjects = vec![subject];
+            while let Some(parent) = parents.get(subjects.last().expect("non-empty")) {
+                if subjects.contains(parent) {
+                    break; // a malformed cycle
+                }
+                subjects.push(parent.clone());
+            }
+            subjects
+        };
+        if let Some(target_id) = self.hit_test_targets(x, y)? {
+            return Ok(with_groups(target_id));
+        }
+        let listened: HashSet<&str> = document
+            .state_machines()
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|machine| machine.listeners().unwrap_or_default())
+            .map(|listener| listener.subject_id())
+            .collect();
+        if listened.is_empty() {
+            return Ok(Vec::new());
+        }
+        let frame = self.evaluate_frame()?;
+        let scene = crate::render::build_hit_scene(document, &frame);
+        Ok(scene
+            .commands
+            .iter()
+            .rev()
+            .filter(|command| crate::render::hit_test::command_contains(command, x, y))
+            .map(|command| with_groups(command.node_id.clone()))
+            .find(|subjects| subjects.iter().any(|id| listened.contains(id.as_str())))
+            .unwrap_or_default())
+    }
+
+    /// Moves the hover set to `subjects`: Exit for every subject the pointer
+    /// left, then Enter for every one it reached. Moving within a subject —
+    /// or from a child to its sibling inside the same group — fires nothing
+    /// for what it is still over.
+    fn move_hover(
+        &mut self,
+        subjects: Vec<String>,
+    ) -> Result<Vec<String>, format::InvalidFlatbuffer> {
+        let left: Vec<String> = self
+            .hovered
+            .iter()
+            .filter(|s| !subjects.contains(s))
+            .cloned()
+            .collect();
+        let entered: Vec<String> = subjects
+            .iter()
+            .filter(|s| !self.hovered.contains(s))
+            .cloned()
+            .collect();
+        self.hovered = subjects;
+        let mut fired = self.fire_listeners(&left, format::ListenerEventKind::PointerExit)?;
+        fired.extend(self.fire_listeners(&entered, format::ListenerEventKind::PointerEnter)?);
+        Ok(fired)
+    }
+
+    /// Runs every listener for `event` whose subject is one of `subjects`.
+    fn fire_listeners(
+        &mut self,
+        subjects: &[String],
+        event: format::ListenerEventKind,
+    ) -> Result<Vec<String>, format::InvalidFlatbuffer> {
+        if subjects.is_empty() {
+            return Ok(Vec::new());
+        }
         let document = self.document()?;
         let mut fired = Vec::new();
         let mut writes: Vec<(String, ListenerWrite)> = Vec::new();
@@ -393,7 +507,9 @@ impl KinetoPlayer {
 
         for machine in document.state_machines().unwrap_or_default() {
             for listener in machine.listeners().unwrap_or_default() {
-                if listener.subject_id() != subject || listener.event() != event {
+                if !subjects.iter().any(|s| s == listener.subject_id())
+                    || listener.event() != event
+                {
                     continue;
                 }
                 fired.push(listener.id().to_owned());
@@ -493,14 +609,54 @@ impl KinetoPlayer {
     /// `[start_time, start_time + duration)`; `offset` is the in-point inside
     /// the asset; material past the end of the asset is silence rather than a
     /// stretched tail; a looping clip repeats `[offset, asset_duration)`.
+    ///
+    /// Which clips count follows what is on screen (runtime parity plan,
+    /// part G):
+    ///
+    ///  * every enabled layer of every machine contributes the clip its
+    ///    active state plays, on that state's own clock — so a state machine
+    ///    that plays a clip plays its soundtrack too, not only the clip the
+    ///    host selected;
+    ///  * a blend state contributes each member clip, its volume scaled by
+    ///    the member's weight, and a running transition crossfades the source
+    ///    state's clips out and the destination's in;
+    ///  * the host-selected clip, on the player's own playhead, sounds only
+    ///    while no machine's base layer is posing the artboard — the same
+    ///    precedence the pose follows;
+    ///  * a ping-pong clip's way back is silent, as in the editor's preview
+    ///    and the MP4 export: audio has no honest backwards;
+    ///  * one entry per track: when two layers play the same clip, the lower
+    ///    layer's clock wins.
     pub fn active_audio_clips(
         &self,
     ) -> Result<Vec<(String, String, String, f64, f64)>, format::InvalidFlatbuffer> {
-        let Some(clip_id) = self.active_animation_id.clone() else {
-            return Ok(Vec::new());
-        };
         let document = self.document()?;
-        let time = self.current_time;
+        let tracks = document.audio_tracks().unwrap_or_default();
+        if tracks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let animations = document.animations().unwrap_or_default();
+
+        // (clip id, time inside the clip, gain), in priority order.
+        let mut sources: Vec<(String, f64, f64)> = Vec::new();
+        let base_posed = self.machine_audio_sources(&document, &mut sources);
+        if !base_posed {
+            if let Some(clip_id) = self.active_animation_id.as_deref() {
+                let reversed = self.direction < 0
+                    && animations
+                        .iter()
+                        .find(|animation| animation.id() == clip_id)
+                        .is_some_and(|animation| {
+                            animation.loop_mode() == format::LoopMode::PingPong
+                        });
+                if !reversed {
+                    sources.push((clip_id.to_owned(), self.current_time, 1.0));
+                }
+            }
+        }
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
 
         let assets: HashMap<&str, (&str, f64)> = document
             .audio_assets()
@@ -514,56 +670,116 @@ impl KinetoPlayer {
             })
             .collect();
 
+        let mut seen: HashSet<&str> = HashSet::new();
         let mut audible = Vec::new();
-        for track in document.audio_tracks().unwrap_or_default() {
-            if track.mute() || track.clip_id() != clip_id {
-                continue;
-            }
-            let Some((file_name, asset_duration)) = assets.get(track.asset_id()) else {
-                // A clip whose asset never travelled: nothing to name, so
-                // nothing to say.
-                continue;
-            };
-
-            let start = track.start_time() as f64;
-            let offset = (track.offset() as f64).clamp(0.0, *asset_duration);
-            // A non-positive duration means "to the end of the asset", the
-            // same thing the editor stores as null.
-            let stored = track.duration() as f64;
-            let length = if stored > 0.0 {
-                stored
-            } else {
-                (asset_duration - offset).max(0.0)
-            };
-            if length <= 0.0 || time < start || time >= start + length {
-                continue;
-            }
-
-            let into_clip = time - start;
-            let source_position = if track.loop_() {
-                let window = (asset_duration - offset).max(0.0);
-                if window <= 0.0 {
+        for (clip_id, time, gain) in &sources {
+            for track in tracks.iter() {
+                if track.mute() || track.clip_id() != clip_id || seen.contains(track.id()) {
                     continue;
                 }
-                offset + into_clip % window
-            } else {
-                let position = offset + into_clip;
-                // Past the end of the file is silence, never a wrapped tail.
-                if position >= *asset_duration {
+                let Some(&(file_name, asset_duration)) = assets.get(track.asset_id()) else {
+                    // A clip whose asset never travelled: nothing to name, so
+                    // nothing to say.
                     continue;
-                }
-                position
-            };
-
-            audible.push((
-                track.id().to_owned(),
-                track.asset_id().to_owned(),
-                (*file_name).to_owned(),
-                source_position,
-                (track.volume() as f64).clamp(0.0, 1.0),
-            ));
+                };
+                let Some(source_position) = track_source_position(&track, asset_duration, *time)
+                else {
+                    continue;
+                };
+                seen.insert(track.id());
+                audible.push((
+                    track.id().to_owned(),
+                    track.asset_id().to_owned(),
+                    file_name.to_owned(),
+                    source_position,
+                    ((track.volume() as f64) * gain).clamp(0.0, 1.0),
+                ));
+            }
         }
         Ok(audible)
+    }
+
+    /// The clips every machine's layers are playing, as
+    /// `(clip_id, time_in_clip, gain)`, appended to `sources` in stack order.
+    ///
+    /// Returns whether any machine's base layer resolved to a clip the
+    /// document carries — the condition under which the pose ignores the
+    /// host-selected clip, and so the soundtrack does too.
+    fn machine_audio_sources(
+        &self,
+        document: &format::Document<'_>,
+        sources: &mut Vec<(String, f64, f64)>,
+    ) -> bool {
+        let animations = document.animations().unwrap_or_default();
+        let numbers = self.number_values();
+        let lookup = |id: &str| numbers.get(id).copied();
+        let mut base_posed = false;
+
+        for machine in document.state_machines().unwrap_or_default() {
+            let Some(runtime) = self.machines.get(machine.id()) else {
+                continue;
+            };
+            for graph in layers_of(machine) {
+                if !graph.enabled() {
+                    continue;
+                }
+                let state = runtime.state_of(&graph);
+                // A layer that has never advanced is not running: nothing has
+                // started its clock, so nothing sounds yet.
+                let Some(active_id) = state.active_state_id.as_deref() else {
+                    continue;
+                };
+
+                // (state id, elapsed seconds in it, gain)
+                let mut holders: Vec<(&str, f64, f64)> = Vec::new();
+                let transition = state
+                    .active_transition_id
+                    .as_deref()
+                    .and_then(|id| graph.find_transition(id));
+                match transition {
+                    Some(transition) => {
+                        let progress =
+                            TransitionManager::eased_progress(&state, transition).clamp(0.0, 1.0);
+                        holders.push((
+                            transition.from_state_id(),
+                            state.source_state_elapsed_seconds,
+                            1.0 - progress,
+                        ));
+                        holders.push((
+                            transition.to_state_id(),
+                            state.destination_state_elapsed_seconds,
+                            progress,
+                        ));
+                    }
+                    None => holders.push((active_id, state.source_state_elapsed_seconds, 1.0)),
+                }
+
+                for (state_id, elapsed, gain) in holders {
+                    let Some(sm_state) = graph.find_state(state_id) else {
+                        continue;
+                    };
+                    for entry in weights_for_state(sm_state, &lookup) {
+                        let weight = entry.weight * gain;
+                        let Some(animation) =
+                            animations.iter().find(|a| a.id() == entry.clip_id)
+                        else {
+                            continue;
+                        };
+                        if graph.is_base() {
+                            base_posed = true;
+                        }
+                        if weight <= 0.0 {
+                            continue;
+                        }
+                        let Some(time) = audible_clip_time(&animation, elapsed) else {
+                            continue;
+                        };
+                        sources.push((entry.clip_id, time, weight));
+                    }
+                }
+            }
+        }
+        base_posed
     }
 
     /// Every audio file the document refers to, as
@@ -683,36 +899,22 @@ impl KinetoPlayer {
         y: f64,
     ) -> Result<Option<TapTarget>, format::InvalidFlatbuffer> {
         let document = self.document()?;
-        // Hit-test the pose on screen, not the authored one: composed through
-        // every group above the node, with this frame's overrides applied
-        // (issue #74).
+        // Hit-test the pose on screen, not the authored one: the drawn
+        // geometry of this frame (deformed, morphed, composed through every
+        // group and attachment), front to back in its paint order (issues
+        // #74, #214). Every node kind the renderer draws can be hit, not only
+        // rectangles and ellipses.
         let frame = self.evaluate_frame()?;
-        let attached = crate::hierarchy::attach_worlds(&document, &frame.fk);
-        let world =
-            crate::hierarchy::world_affines_attached(&document, &frame.node_overrides, &attached);
-        // Front to back in this frame's paint order (issue #214): a drawing a
-        // Swap Group does not show is not on screen, and a restack changes
-        // which of two overlapping nodes a tap lands on.
-        for node in crate::render::vello_scene::paint_order(&document, &frame)
-            .into_iter()
+        let scene = crate::render::build_hit_scene(document, &frame);
+        Ok(scene
+            .commands
+            .iter()
             .rev()
-        {
-            if !node.visible() {
-                continue;
-            }
-            let affine = world.get(node.id()).copied().unwrap_or(IDENTITY);
-            let Some(inverse) = invert(affine) else {
-                continue;
-            };
-            let (local_x, local_y) = apply_point(inverse, x, y);
-            if shape_contains(node, local_x, local_y) {
-                return Ok(Some(TapTarget {
-                    node_id: node.id().to_owned(),
-                    node_name: node.name().to_owned(),
-                }));
-            }
-        }
-        Ok(None)
+            .find(|command| crate::render::hit_test::command_contains(command, x, y))
+            .map(|command| TapTarget {
+                node_id: command.node_id.clone(),
+                node_name: command.node_name.clone(),
+            }))
     }
 
     pub fn current_frame(&self) -> Result<EvaluatedFrame, format::InvalidFlatbuffer> {
@@ -770,30 +972,27 @@ impl KinetoPlayer {
         document: &format::Document<'_>,
         base_overrides: HashMap<String, NodeOverrides>,
     ) -> HashMap<String, NodeOverrides> {
-        let mut samples: Vec<HashMap<String, NodeOverrides>> = Vec::new();
+        let numbers = self.number_values();
+        let mut samples = Vec::new();
         for machine in document.state_machines().unwrap_or_default() {
             let Some(runtime) = self.machines.get(machine.id()) else {
                 continue;
             };
-            let clocks: HashMap<String, LayerClock> = layers_of(machine)
+            let clocks: HashMap<String, SmEvalState> = layers_of(machine)
                 .iter()
                 .filter(|graph| !graph.is_base())
-                .filter_map(|graph| {
-                    let state = runtime.state_of(graph);
-                    state.active_state_id.clone().map(|active| {
-                        (
-                            graph.id(),
-                            LayerClock {
-                                active_state_id: active,
-                                elapsed_seconds: state.source_state_elapsed_seconds,
-                            },
-                        )
-                    })
-                })
+                .map(|graph| (graph.id(), runtime.state_of(graph)))
+                .filter(|(_, state)| state.active_state_id.is_some())
                 .collect();
-            samples.extend(layer_samples(document, machine, &clocks, &HashSet::new()));
+            samples.extend(layer_samples(
+                document,
+                machine,
+                &clocks,
+                &HashSet::new(),
+                &numbers,
+            ));
         }
-        fold_layer_samples(base_overrides, samples)
+        fold_layer_samples(document, base_overrides, samples)
     }
 
     fn evaluate_frame(&self) -> Result<EvaluatedFrame, format::InvalidFlatbuffer> {
@@ -1078,10 +1277,20 @@ impl KinetoPlayer {
     ///
     /// Without this a following target only updated on tap, so "look at my
     /// finger" meant "look where I last tapped" (issue #111).
-    pub fn pointer_moved(&mut self, x: f64, y: f64) -> Result<(), format::InvalidFlatbuffer> {
+    ///
+    /// The only listeners a move fires are Pointer Enter and Exit, as the
+    /// pointer crosses a subject's edge (see [`Self::pointer_event`]); a mouse
+    /// hovering without a button down is a move too. Returns their ids.
+    pub fn pointer_moved(
+        &mut self,
+        x: f64,
+        y: f64,
+    ) -> Result<Vec<String>, format::InvalidFlatbuffer> {
         self.drive_pointer_inputs(x, y)?;
         self.drive_target_extent_bindings(x, y)?;
-        self.aim_following_targets(x, y)
+        self.aim_following_targets(x, y)?;
+        let subjects = self.subjects_at(x, y)?;
+        self.move_hover(subjects)
     }
 
     /// A point on the drawable, in document space.
@@ -1392,136 +1601,57 @@ impl KinetoPlayer {
     ///
     /// A blend state used to export as an animation state with an empty clip
     /// id, so it posed nothing at all on device while the editor blended
-    /// (issue #111). The weights already partition 1 and carry no priority,
-    /// which is what `mix_samples` means — so a 50/50 blend is the average of
-    /// two poses rather than one of them winning.
+    /// (issue #111).
     fn blend_pose(
         &self,
         document: &format::Document<'_>,
     ) -> Option<HashMap<String, NodeOverrides>> {
-        let animations = document.animations().unwrap_or_default();
         let numbers = self.number_values();
-        let lookup = |id: &str| numbers.get(id).copied();
-
         for machine in document.state_machines().unwrap_or_default() {
             let Some(runtime) = self.machines.get(machine.id()) else {
                 continue;
             };
-            let Some(active) = runtime.eval_state.active_state_id.as_deref() else {
-                continue;
-            };
-            let Some(state) = machine
-                .states()
-                .unwrap_or_default()
-                .iter()
-                .find(|s| s.id() == active)
+            let Some(state) = runtime
+                .eval_state
+                .active_state_id
+                .as_deref()
+                .and_then(|active| LayerGraph::base(machine).find_state(active))
             else {
                 continue;
             };
             if state.kind() == format::generated::kineto::SMStateKind::Animation {
                 continue;
             }
-
-            let weights = weights_for_state(state, &lookup);
             let elapsed = runtime.eval_state.source_state_elapsed_seconds;
-            let mut samples = Vec::new();
-            for entry in weights {
-                if entry.weight <= 0.0 {
-                    continue;
-                }
-                // A dangling clip id contributes nothing rather than
-                // collapsing the whole blend.
-                let Some(animation) = animations.iter().find(|a| a.id() == entry.clip_id) else {
-                    continue;
-                };
-                samples.push(
-                    LayerSample::new(into_value_maps(evaluate_animation(
-                        &animation,
-                        looped_time(&animation, elapsed),
-                    )))
-                    .with_weight(entry.weight),
-                );
+            if let Some(pose) = state_pose(document, state, elapsed, &numbers) {
+                return Some(from_value_maps(pose));
             }
-            if samples.is_empty() {
-                continue;
-            }
-            return Some(from_value_maps(mix_samples(&samples)));
         }
-
         None
     }
 
-    /// The blended pose while a transition is running, or `None` when none is.
-    ///
-    /// Ordered as the editor's preview builds it
-    /// (`logic_preview_panel.dart:1216-1256`): the source clip is the floor at
-    /// full weight and the destination fades in over it, so the pair resolves
-    /// to `lerp(from, to, progress)` — a real value interpolation. Two
-    /// independent coverages would ghost instead.
+    /// The blended pose while a base-layer transition is running, or `None`
+    /// when none is. See [`graph_samples`] for how the two sides combine.
     fn transition_pose(
         &self,
         document: &format::Document<'_>,
     ) -> Option<HashMap<String, NodeOverrides>> {
-        let animations = document.animations().unwrap_or_default();
-
+        let numbers = self.number_values();
         for machine in document.state_machines().unwrap_or_default() {
             let Some(runtime) = self.machines.get(machine.id()) else {
                 continue;
             };
-            let state = &runtime.eval_state;
-            let Some(transition_id) = state.active_transition_id.as_deref() else {
-                continue;
-            };
-            let Some(transition) = machine
-                .transitions()
-                .unwrap_or_default()
-                .iter()
-                .find(|t| t.id() == transition_id)
-            else {
-                continue;
-            };
-
-            let clip_of = |state_id: &str| -> Option<format::Animation<'_>> {
-                let clip_id = machine
-                    .states()
-                    .unwrap_or_default()
-                    .iter()
-                    .find(|s| s.id() == state_id)
-                    .map(|s| s.clip_id().to_owned())?;
-                animations.iter().find(|a| a.id() == clip_id)
-            };
-
-            let from = clip_of(transition.from_state_id());
-            let to = clip_of(transition.to_state_id());
-            if from.is_none() && to.is_none() {
+            if runtime.eval_state.active_transition_id.is_none() {
                 continue;
             }
-
-            let progress = TransitionManager::eased_progress(state, transition);
-            let mut samples = Vec::new();
-            if let Some(animation) = &from {
-                samples.push(LayerSample::new(into_value_maps(evaluate_animation(
-                    animation,
-                    looped_time(animation, state.source_state_elapsed_seconds),
-                ))));
+            let graph = LayerGraph::base(machine);
+            let samples = graph_samples(document, graph, &runtime.eval_state, &numbers);
+            if samples.is_empty() {
+                continue;
             }
-            if let Some(animation) = &to {
-                // Full weight when there is no source underneath: fading in
-                // from nothing would leave the first frames posed by the rest
-                // pose instead of the clip.
-                let weight = if from.is_none() { 1.0 } else { progress };
-                samples.push(
-                    LayerSample::new(into_value_maps(evaluate_animation(
-                        animation,
-                        looped_time(animation, state.destination_state_elapsed_seconds),
-                    )))
-                    .with_weight(weight),
-                );
-            }
-
-            return Some(from_value_maps(blend_ordered(&samples, None)));
+            let rest = rest_values_for(document, &samples);
+            return Some(from_value_maps(blend_ordered(&samples, Some(&rest))));
         }
-
         None
     }
 
@@ -1781,36 +1911,21 @@ fn find_machine_input<'a>(
         .find(|input| input.id() == id)
 }
 
-fn shape_contains(node: format::Node<'_>, x: f64, y: f64) -> bool {
-    let Some(shape) = node.component_as_shape() else {
-        return false;
-    };
-
-    if let Some(rect) = shape.geometry_as_rectangle() {
-        let width = rect.width() as f64;
-        let height = rect.height() as f64;
-        return x >= 0.0 && x <= width && y >= 0.0 && y <= height;
-    }
-
-    if let Some(ellipse) = shape.geometry_as_ellipse() {
-        let width = ellipse.width() as f64;
-        let height = ellipse.height() as f64;
-        if width.abs() < f64::EPSILON || height.abs() < f64::EPSILON {
-            return false;
-        }
-        let nx = (x - width / 2.0) / (width / 2.0);
-        let ny = (y - height / 2.0) / (height / 2.0);
-        return nx * nx + ny * ny <= 1.0;
-    }
-
-    false
+/// A clip's duration as the author wrote it, to the microsecond.
+///
+/// The file stores it as f32, so 0.4 s reads back as 0.4000000059. Wrapping by
+/// that held a looping clip on its last frame for one frame too long whenever
+/// a loop ended exactly on a frame, where the editor had already restarted it
+/// (issue #382).
+fn authored_duration(animation: &format::Animation<'_>) -> f64 {
+    (f64::from(animation.duration()) * 1e6).round() / 1e6
 }
 
 /// Wraps `elapsed` into `animation`'s own duration, honouring its loop mode,
 /// so blended layers of different lengths each stay in phase with their own
 /// loop rather than freezing at the end of the shortest one (issue #98).
 fn looped_time(animation: &format::Animation<'_>, elapsed: f64) -> f64 {
-    let duration = animation.duration() as f64;
+    let duration = authored_duration(animation);
     if duration <= 0.0 {
         return 0.0;
     }
@@ -1827,6 +1942,52 @@ fn looped_time(animation: &format::Animation<'_>, elapsed: f64) -> f64 {
         format::LoopMode::OneShot if !animation.loop_() => elapsed.clamp(0.0, duration),
         _ => elapsed % duration,
     }
+}
+
+/// Where in `animation` a state's clock puts the soundtrack, or `None` while
+/// it should be silent: a ping-pong clip's way back has no honest audio.
+fn audible_clip_time(animation: &format::Animation<'_>, elapsed: f64) -> Option<f64> {
+    let duration = authored_duration(animation);
+    if animation.loop_mode() == format::LoopMode::PingPong && duration > 0.0 {
+        let t = elapsed.max(0.0) % (duration * 2.0);
+        return (t <= duration).then_some(t);
+    }
+    Some(looped_time(animation, elapsed))
+}
+
+/// The point inside the asset that `track` should be sounding at `time` on
+/// its clip's timeline, or `None` when the track is silent there. The
+/// editor's timing rule — see [`KinetoPlayer::active_audio_clips`].
+fn track_source_position(
+    track: &format::generated::kineto::AudioTrack<'_>,
+    asset_duration: f64,
+    time: f64,
+) -> Option<f64> {
+    let start = track.start_time() as f64;
+    let offset = (track.offset() as f64).clamp(0.0, asset_duration);
+    // A non-positive duration means "to the end of the asset", the same thing
+    // the editor stores as null.
+    let stored = track.duration() as f64;
+    let length = if stored > 0.0 {
+        stored
+    } else {
+        (asset_duration - offset).max(0.0)
+    };
+    if length <= 0.0 || time < start || time >= start + length {
+        return None;
+    }
+
+    let into_clip = time - start;
+    if track.loop_() {
+        let window = (asset_duration - offset).max(0.0);
+        if window <= 0.0 {
+            return None;
+        }
+        return Some(offset + into_clip % window);
+    }
+    let position = offset + into_clip;
+    // Past the end of the file is silence, never a wrapped tail.
+    (position < asset_duration).then_some(position)
 }
 
 /// `NodeOverrides` → the owned-key shape the blend seam works on.
@@ -1867,65 +2028,135 @@ fn from_value_maps(
         .collect()
 }
 
-/// Where one layer's own clock has got to (issue #98) — the Rust mirror of
-/// Dart's `LayerClock`.
-#[derive(Debug, Clone)]
-pub struct LayerClock {
-    pub active_state_id: String,
-    pub elapsed_seconds: f64,
+type ValueMaps = HashMap<String, HashMap<String, PropertyValue>>;
+
+/// The pose one state holds `elapsed` seconds in, or `None` when it names no
+/// clip the document still has.
+///
+/// A blend state resolves its clip mix here, before any crossfade or layer
+/// sees it, the way the editor's preview does: 1D is an ordered chain, the
+/// second clip fading in over the first; 2D is a weighted mean of up to three.
+fn state_pose(
+    document: &format::Document<'_>,
+    state: format::SMState<'_>,
+    elapsed: f64,
+    numbers: &HashMap<String, f64>,
+) -> Option<ValueMaps> {
+    use format::generated::kineto::SMStateKind;
+
+    let animations = document.animations().unwrap_or_default();
+    let mut weights = weights_for_state(state, &|id| numbers.get(id).copied());
+    if state.kind() == SMStateKind::Blend2D {
+        weights.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    }
+    let mut samples = Vec::new();
+    for entry in weights {
+        if entry.weight <= 0.0 {
+            continue;
+        }
+        // A dangling clip id contributes nothing rather than collapsing the
+        // whole blend.
+        let Some(animation) = animations.iter().find(|a| a.id() == entry.clip_id) else {
+            continue;
+        };
+        let pose = evaluate_animation(&animation, looped_time(&animation, elapsed));
+        samples.push(LayerSample::new(into_value_maps(pose)).with_weight(entry.weight));
+    }
+    if state.kind() == SMStateKind::Blend2D {
+        return (!samples.is_empty()).then(|| mix_samples(&samples));
+    }
+    samples.first_mut()?.weight = 1.0;
+    let rest = rest_values_for(document, &samples);
+    Some(blend_ordered(&samples, Some(&rest)))
 }
 
-/// The pose each non-base layer of `machine` contributes, in stack order.
+/// What one layer's graph contributes this frame: its active state's pose, or
+/// both sides of a running transition.
+///
+/// A transition is ordered as the editor's preview builds it: the source pose
+/// is the floor at full weight and the destination fades in over it, so the
+/// pair resolves to `lerp(from, to, progress)`. Each side runs on its own
+/// clock, and the layer's own progress, never the base layer's.
+fn graph_samples(
+    document: &format::Document<'_>,
+    graph: LayerGraph<'_>,
+    state: &SmEvalState,
+    numbers: &HashMap<String, f64>,
+) -> Vec<LayerSample> {
+    let pose_of = |id: &str, elapsed: f64| {
+        state_pose(document, graph.find_state(id)?, elapsed, numbers).map(LayerSample::new)
+    };
+
+    let transition = state
+        .active_transition_id
+        .as_deref()
+        .and_then(|id| graph.find_transition(id));
+    if let Some(transition) = transition {
+        let from = pose_of(
+            transition.from_state_id(),
+            state.source_state_elapsed_seconds,
+        );
+        // Full weight when there is no source underneath: fading in from
+        // nothing would leave the first frames posed by the rest pose.
+        let weight = match from {
+            Some(_) => TransitionManager::eased_progress(state, transition),
+            None => 1.0,
+        };
+        let to = pose_of(
+            transition.to_state_id(),
+            state.destination_state_elapsed_seconds,
+        )
+        .map(|sample| sample.with_weight(weight));
+        return from.into_iter().chain(to).collect();
+    }
+
+    state
+        .active_state_id
+        .as_deref()
+        .and_then(|id| pose_of(id, state.source_state_elapsed_seconds))
+        .into_iter()
+        .collect()
+}
+
+/// The samples the non-base layers of `machine` contribute, in stack order.
 ///
 /// The shared half of the runtime parity contract: Dart's
 /// `evaluateLayeredPose` follows the same rules, and both are checked against
-/// `test/fixtures/layers/body_face_mouth_poses.txt`.
+/// `test/fixtures/layers/body_face_mouth_poses.txt`. Transitions are checked
+/// against the editor's preview by `transition_parity.kvk`.
 ///
 ///  * a layer that is disabled — by its own flag or by `disabled` — is skipped
 ///    entirely and contributes nothing;
 ///  * a layer with no clock sits in its own initial state at time zero, the
 ///    pose before anything has advanced;
-///  * each layer samples its clip at its *own* elapsed seconds, wrapped into
-///    that clip's duration and loop mode.
+///  * each layer samples its clips at its *own* elapsed seconds, wrapped into
+///    each clip's duration and loop mode;
+///  * a layer mid-transition contributes two samples (see [`graph_samples`]).
 pub fn layer_samples(
     document: &format::Document<'_>,
     machine: format::StateMachine<'_>,
-    clocks: &HashMap<String, LayerClock>,
+    clocks: &HashMap<String, SmEvalState>,
     disabled: &HashSet<String>,
-) -> Vec<HashMap<String, NodeOverrides>> {
-    let animations = document.animations().unwrap_or_default();
+    numbers: &HashMap<String, f64>,
+) -> Vec<LayerSample> {
     let mut samples = Vec::new();
-
     for graph in layers_of(machine) {
-        if graph.is_base() {
-            continue;
-        }
         let id = graph.id();
-        if !graph.enabled() || disabled.contains(&id) {
+        if graph.is_base() || !graph.enabled() || disabled.contains(&id) {
             continue;
         }
+        let initial;
         let state = match clocks.get(&id) {
-            Some(clock) => SmEvalState {
-                active_state_id: Some(clock.active_state_id.clone()),
-                source_state_elapsed_seconds: clock.elapsed_seconds,
-                ..Default::default()
-            },
-            None => SmEvalState {
-                active_state_id: graph.initial_state_id_resolved(),
-                ..Default::default()
-            },
+            Some(clock) => clock,
+            None => {
+                initial = SmEvalState {
+                    active_state_id: graph.initial_state_id_resolved(),
+                    ..Default::default()
+                };
+                &initial
+            }
         };
-        let Some((clip_id, elapsed)) = graph.active_clip(&state) else {
-            continue;
-        };
-        let Some(animation) = animations.iter().find(|a| a.id() == clip_id) else {
-            continue;
-        };
-        let overrides = evaluate_animation(&animation, looped_time(&animation, elapsed));
-        if overrides.is_empty() {
-            continue;
-        }
-        samples.push(overrides);
+        samples.extend(graph_samples(document, graph, state, numbers));
     }
     samples
 }
@@ -1935,16 +2166,16 @@ pub fn layer_samples(
 /// With nothing stacked on it the base pose is returned untouched, so a
 /// document with no extra layers never reaches the fold at all.
 pub fn fold_layer_samples(
+    document: &format::Document<'_>,
     base: HashMap<String, NodeOverrides>,
-    samples: Vec<HashMap<String, NodeOverrides>>,
+    samples: Vec<LayerSample>,
 ) -> HashMap<String, NodeOverrides> {
     if samples.is_empty() {
         return base;
     }
     let mut ordered = Vec::with_capacity(samples.len() + 1);
     ordered.push(LayerSample::new(into_value_maps(base)));
-    for sample in samples {
-        ordered.push(LayerSample::new(into_value_maps(sample)));
-    }
-    from_value_maps(blend_ordered(&ordered, None))
+    ordered.extend(samples);
+    let rest = rest_values_for(document, &ordered);
+    from_value_maps(blend_ordered(&ordered, Some(&rest)))
 }

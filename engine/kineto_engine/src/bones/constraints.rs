@@ -115,6 +115,8 @@ pub fn solve_shape_constraints_with_bones(
         nodes: &nodes,
         ik_targets,
         bones: &bones,
+        parents: &parents,
+        overrides,
     };
     run_constraints(constraints, &mut solved, &sources, overrides);
 
@@ -190,6 +192,11 @@ struct Sources<'a, 'b> {
     ik_targets: &'a HashMap<String, (f64, f64)>,
     /// Posed bone world transforms; a bone's position is its origin.
     bones: &'a HashMap<String, Affine>,
+    /// Child id → containing group, for a Transform constraint's local
+    /// destination space.
+    parents: &'a HashMap<String, String>,
+    /// This frame's animated node values, for a node read in local space.
+    overrides: &'a HashMap<String, NodeOverrides>,
 }
 
 /// Applies `constraints` (already in dependency order) to the objects seeded
@@ -206,9 +213,6 @@ fn run_constraints(
         if !solved.contains_key(&id) {
             continue;
         }
-        let Some(source) = source_position(constraint.source_id(), solved, sources) else {
-            continue;
-        };
 
         // Strength and offset are animatable. They used to export as
         // BoneRotation, so animating a constraint's strength rotated a bone
@@ -218,24 +222,38 @@ fn run_constraints(
         let strength = constraint_overrides
             .and_then(|values| values.scalar("constraintStrength"))
             .unwrap_or(constraint.strength() as f64);
+        let offset_override =
+            constraint_overrides.and_then(|values| values.scalar("constraintOffset"));
         let current = solved[&id];
-        let next = match constraint.kind() {
-            format::ConstraintKind::Distance => {
-                apply_distance(constraint, current, source, strength)
+        let kind = constraint.kind();
+        let next = match kind {
+            format::ConstraintKind::Distance
+            | format::ConstraintKind::Copy
+            | format::ConstraintKind::Aim => {
+                let Some(source) = source_position(constraint.source_id(), solved, sources)
+                else {
+                    continue;
+                };
+                match kind {
+                    format::ConstraintKind::Distance => {
+                        apply_distance(constraint, current, source, strength)
+                    }
+                    format::ConstraintKind::Copy => {
+                        let basis = source_basis(constraint.source_id(), solved, sources);
+                        apply_copy(constraint, current, source, basis, strength)
+                    }
+                    _ => apply_aim(constraint, current, source, strength, offset_override),
+                }
             }
-            format::ConstraintKind::Copy => {
-                let basis = source_basis(constraint.source_id(), solved, sources);
-                apply_copy(constraint, current, source, basis, strength)
+            format::ConstraintKind::FollowPath => {
+                apply_follow_path(constraint, current, sources, strength, offset_override)
             }
-            format::ConstraintKind::Aim => apply_aim(
-                constraint,
-                current,
-                source,
-                strength,
-                constraint_overrides.and_then(|values| values.scalar("constraintOffset")),
-            ),
-            // Authoring-only so far. Left alone rather than approximated: a
-            // shape in the wrong place is worse than one that did not move.
+            format::ConstraintKind::Transform => {
+                apply_transform(constraint, &id, current, solved, sources, strength)
+            }
+            // A kind newer than this runtime. Left alone rather than
+            // approximated: a shape in the wrong place is worse than one that
+            // did not move.
             _ => current,
         };
         solved.insert(id, next);
@@ -297,11 +315,14 @@ pub fn solve_bone_constraints(
         .map(|node| (node.id().to_owned(), node))
         .collect();
     let world = world_affines(document, overrides);
+    let parents = parent_map(document);
     let sources = Sources {
         world: &world,
         nodes: &nodes,
         ik_targets,
         bones: &bones,
+        parents: &parents,
+        overrides,
     };
     run_constraints(topo_sorted(constraints.iter().collect()), &mut solved, &sources, overrides);
 
@@ -564,6 +585,215 @@ fn apply_aim(
     let delta = normalize_angle(wanted - state.rotation);
     state.rotation += delta * strength;
     state
+}
+
+/// Rides the object along a path node: `_applyFollowPath` in
+/// `constraint_solver.dart`, step for step.
+///
+/// The path is read the way the editor reads it — as the polyline through its
+/// anchors, measured by chord length — and mapped through the path's world
+/// transform this frame, so an animated path carries its rider with it. An
+/// animated `constraintOffset` replaces the authored offset, the way it
+/// replaces an Aim constraint's angle.
+fn apply_follow_path(
+    constraint: format::Constraint<'_>,
+    mut state: SolvedWorld,
+    sources: &Sources<'_, '_>,
+    strength: f64,
+    offset_override: Option<f64>,
+) -> SolvedWorld {
+    let path_id = constraint.source_id();
+    let Some(path) = sources
+        .nodes
+        .get(path_id)
+        .and_then(|node| node.component_as_path())
+    else {
+        return state;
+    };
+    let anchors: Vec<(f64, f64)> = path
+        .nodes_v2()
+        .map(|points| {
+            points
+                .iter()
+                .map(|p| (p.anchor_x() as f64, p.anchor_y() as f64))
+                .collect()
+        })
+        .unwrap_or_default();
+    if anchors.is_empty() {
+        return state;
+    }
+    let path_world = sources
+        .world
+        .get(path_id)
+        .copied()
+        .unwrap_or(crate::hierarchy::IDENTITY);
+
+    let offset = offset_override.unwrap_or(constraint.path_offset() as f64);
+    let (local, local_tangent) = evaluate_path(&anchors, path.closed(), offset);
+    let position = apply_point(path_world, local.0, local.1);
+    let tangent = local_tangent + rotation_of(path_world);
+
+    state.centre = (
+        lerp(state.centre.0, position.0, strength),
+        lerp(state.centre.1, position.1, strength),
+    );
+    if constraint.orient_to_path() {
+        state.rotation = lerp_angle(state.rotation, tangent, strength);
+    }
+    state
+}
+
+/// The point `t` (0..1 of the length) along the polyline through `anchors`,
+/// and the direction of the segment it falls on: `_evaluatePath` in
+/// `constraint_solver.dart`, including its closing segment for any closed
+/// path of two or more anchors.
+fn evaluate_path(anchors: &[(f64, f64)], closed: bool, t: f64) -> ((f64, f64), f64) {
+    let mut segments: Vec<((f64, f64), (f64, f64))> =
+        anchors.windows(2).map(|pair| (pair[0], pair[1])).collect();
+    if closed && anchors.len() > 1 {
+        segments.push((anchors[anchors.len() - 1], anchors[0]));
+    }
+    if segments.is_empty() {
+        return (anchors[0], 0.0);
+    }
+
+    let lengths: Vec<f64> = segments
+        .iter()
+        .map(|(a, b)| ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt())
+        .collect();
+    let total: f64 = lengths.iter().sum();
+    if total == 0.0 {
+        return (anchors[0], 0.0);
+    }
+
+    let mut target = t.clamp(0.0, 1.0) * total;
+    for (i, (a, b)) in segments.iter().enumerate() {
+        if target <= lengths[i] || i == segments.len() - 1 {
+            let frac = if lengths[i] > 0.0 { target / lengths[i] } else { 0.0 };
+            let position = (lerp(a.0, b.0, frac), lerp(a.1, b.1, frac));
+            return (position, (b.1 - a.1).atan2(b.0 - a.0));
+        }
+        target -= lengths[i];
+    }
+    (anchors[anchors.len() - 1], 0.0)
+}
+
+/// Copies the source's whole transform at `strength`: `_applyTransform` in
+/// `constraint_solver.dart`. Position, rotation and scale blend together, and
+/// the origin decides which point of the constrained object lands on the
+/// copy, turning and scaling with the object.
+fn apply_transform(
+    constraint: format::Constraint<'_>,
+    id: &str,
+    mut state: SolvedWorld,
+    solved: &HashMap<String, SolvedWorld>,
+    sources: &Sources<'_, '_>,
+    strength: f64,
+) -> SolvedWorld {
+    let Some(source) =
+        matrix_in_space(constraint.source_id(), constraint.source_space(), solved, sources)
+    else {
+        return state;
+    };
+    let desired = to_world(source, id, constraint.dest_space(), sources);
+
+    let t = strength.clamp(0.0, 1.0);
+    let position = (
+        lerp(state.centre.0, desired[4], t),
+        lerp(state.centre.1, desired[5], t),
+    );
+    state.rotation = lerp_angle(state.rotation, rotation_of(desired), t);
+    state.scale = (
+        lerp(state.scale.0, scale_x_of(desired), t),
+        lerp(state.scale.1, scale_y_of(desired), t),
+    );
+
+    // The solve places the object by its centre, so the origin is measured
+    // from there and carried through the new basis (`_originOffset`): 0.5,0.5
+    // moves nothing, 0,0 puts the top-left corner where the copy landed.
+    let mut origin = (0.0, 0.0);
+    if let Some((width, height)) = sources.nodes.get(id).and_then(shape_size) {
+        let local_x = (0.5 - constraint.origin_x() as f64) * width;
+        let local_y = (0.5 - constraint.origin_y() as f64) * height;
+        if local_x != 0.0 || local_y != 0.0 {
+            let (sin, cos) = state.rotation.sin_cos();
+            origin = (
+                cos * state.scale.0 * local_x - sin * state.scale.1 * local_y,
+                sin * state.scale.0 * local_x + cos * state.scale.1 * local_y,
+            );
+        }
+    }
+    state.centre = (position.0 + origin.0 * t, position.1 + origin.1 * t);
+    state
+}
+
+/// `id`'s matrix in `space` (0 = world, 1 = local): `_matrixInSpace`.
+///
+/// Anything the solve is already holding — a bone, or an object a constraint
+/// drives — is always read in world, as is a world-space source. A node read
+/// in local space is its own transform inside its parent. An IK target has no
+/// basis, so it is no source for a Transform constraint.
+fn matrix_in_space(
+    id: &str,
+    space: u8,
+    solved: &HashMap<String, SolvedWorld>,
+    sources: &Sources<'_, '_>,
+) -> Option<Affine> {
+    if let Some(state) = solved.get(id) {
+        return Some(solved_affine(state));
+    }
+    if let Some(bone) = sources.bones.get(id) {
+        return Some(*bone);
+    }
+    let node = sources.nodes.get(id)?;
+    if space == 0 {
+        return sources.world.get(id).copied();
+    }
+    Some(crate::hierarchy::node_affine(*node, sources.overrides.get(id)))
+}
+
+/// The world matrix the solve holds for an object: its basis, and its
+/// position at the point the solve measures it from (the seeded matrix in
+/// the editor's `worldMatrices`).
+fn solved_affine(state: &SolvedWorld) -> Affine {
+    if state.rotation == state.original_rotation && state.scale == state.original_scale {
+        let m = state.affine;
+        return [m[0], m[1], m[2], m[3], state.centre.0, state.centre.1];
+    }
+    let (sin, cos) = state.rotation.sin_cos();
+    [
+        cos * state.scale.0,
+        sin * state.scale.0,
+        -sin * state.scale.1,
+        cos * state.scale.1,
+        state.centre.0,
+        state.centre.1,
+    ]
+}
+
+/// Reads `desired` as a value in `space` for `id` and returns it in world
+/// terms: `_toWorld`. Local composes it under the object's parent group; a
+/// top-level object's local and world are the same.
+fn to_world(desired: Affine, id: &str, space: u8, sources: &Sources<'_, '_>) -> Affine {
+    if space == 0 {
+        return desired;
+    }
+    match sources.parents.get(id).and_then(|parent| sources.world.get(parent)) {
+        Some(parent) => crate::hierarchy::multiply(*parent, desired),
+        None => desired,
+    }
+}
+
+/// A rectangle's or an ellipse's own size, the box a Transform constraint's
+/// origin is a fraction of (`_localSizeOf`). Paths, groups and bones have
+/// none, and their copy lands without an origin shift.
+fn shape_size(node: &format::Node<'_>) -> Option<(f64, f64)> {
+    let shape = node.component_as_shape()?;
+    if let Some(rect) = shape.geometry_as_rectangle() {
+        return Some((rect.width() as f64, rect.height() as f64));
+    }
+    let ellipse = shape.geometry_as_ellipse()?;
+    Some((ellipse.width() as f64, ellipse.height() as f64))
 }
 
 /// Where a constraint's source is, in world space.

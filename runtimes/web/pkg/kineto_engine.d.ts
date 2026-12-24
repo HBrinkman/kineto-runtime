@@ -4,9 +4,26 @@
 export class KinetoWasmPlayer {
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * The timeline audio that should be sounding now, as
+     * `{ trackId, assetId, fileName, sourcePosition, volume }` objects —
+     * the selected clip's and every clip an active state plays. Poll it
+     * after each `advance` and converge the page's players onto it.
+     */
+    activeAudioClips(): Array<any>;
     activeState(state_machine_id: string): string | undefined;
     activeTransition(state_machine_id: string): string | undefined;
     advance(delta_seconds: number): void;
+    /**
+     * The document's animation clips, as `{ id, name, duration }` objects
+     * (seconds). Mirrors `kineto_animations`.
+     */
+    animations(): Array<any>;
+    /**
+     * Every audio file the document refers to, as `{ assetId, fileName,
+     * duration }` objects. Mirrors `kineto_audio_assets`.
+     */
+    audioAssets(): Array<any>;
     /**
      * The document's sounds, as `{ id, name, sourceName }` objects — how a
      * page maps a reported firing onto its own audio.
@@ -24,7 +41,18 @@ export class KinetoWasmPlayer {
      */
     documentPoint(x: number, y: number, surface_width: number, surface_height: number): Float64Array;
     hitTestDocumentPoint(x: number, y: number): string | undefined;
+    /**
+     * Whether the timeline is playing (not paused or stopped).
+     */
+    isPlaying(): boolean;
     lastError(): string;
+    /**
+     * One machine's inputs, as `{ id, name, kind, defaultBool,
+     * defaultNumber }` objects; `kind` is `"bool"`, `"trigger"` or
+     * `"number"` (the C ABI's 0, 1, 2). Empty for an unknown machine.
+     * Mirrors `kineto_machine_inputs`.
+     */
+    machineInputs(state_machine_id: string): Array<any>;
     constructor(bytes: Uint8Array);
     /**
      * One evaluated scalar of the current frame, e.g.
@@ -36,14 +64,59 @@ export class KinetoWasmPlayer {
      */
     overrideScalar(node_id: string, key: string): number | undefined;
     /**
+     * Pause the timeline, leaving the playhead where it is. Mirrors
+     * `kineto_pause`.
+     */
+    pause(): void;
+    /**
+     * Start (or resume) the active animation clip; `advance` only moves the
+     * timeline while playing. A new player is already playing. Mirrors
+     * `kineto_play`.
+     */
+    play(): void;
+    /**
      * Deliver a pointer event at a document point; returns how many
      * listeners fired (issue #74).
      */
     pointerEvent(event: string, x: number, y: number): number;
+    /**
+     * Deliver a pointer move (a drag, or a mouse hovering with no button
+     * down) at a document point; returns how many Pointer Enter/Exit
+     * listeners fired as the pointer crossed a subject's edge. Send
+     * `pointerEvent("exit", …)` when the pointer leaves the canvas or a
+     * touch lifts, so whatever was hovered fires Exit.
+     */
+    pointerMoved(x: number, y: number): number;
+    /**
+     * Draws the current frame into the canvas with this element id, fitted
+     * like the device surfaces (see `documentPoint`).
+     */
     renderToCanvas(canvas_id: string): void;
+    /**
+     * Draws the current frame into `canvas`, for a host whose canvas is not
+     * in the document by id (a Flutter platform view, an offscreen canvas
+     * element).
+     */
+    renderToCanvasElement(canvas: HTMLCanvasElement): void;
+    /**
+     * Make `animationId` the active clip, rewinding to its start. An unknown
+     * id throws and leaves the current clip playing, as `kineto_select_animation`
+     * returns `InvalidArgument`.
+     */
+    selectAnimation(animation_id: string): void;
+    /**
+     * Test hook: blur with the sampled gaussian (what a browser without
+     * `CanvasRenderingContext2D.filter` gets) even where `filter` exists.
+     */
+    setBlurFallback(enabled: boolean): void;
     setBool(state_machine_id: string, input_name: string, value: boolean): void;
     setNumber(state_machine_id: string, input_name: string, value: number): void;
     setTrigger(state_machine_id: string, input_name: string): void;
+    /**
+     * The document's state machines, as `{ id, name }` objects. Mirrors
+     * `kineto_state_machines`.
+     */
+    stateMachines(): Array<any>;
     /**
      * Take the sounds fired since the last call, as an array of event ids
      * (issue #111).
@@ -61,24 +134,6 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly __wbg_kinetowasmplayer_free: (a: number, b: number) => void;
-    readonly kinetowasmplayer_activeState: (a: number, b: number, c: number) => [number, number];
-    readonly kinetowasmplayer_activeTransition: (a: number, b: number, c: number) => [number, number];
-    readonly kinetowasmplayer_advance: (a: number, b: number) => [number, number];
-    readonly kinetowasmplayer_audioEvents: (a: number) => [number, number, number];
-    readonly kinetowasmplayer_backgroundColor: (a: number) => [number, number, number, number];
-    readonly kinetowasmplayer_documentPoint: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly kinetowasmplayer_hitTestDocumentPoint: (a: number, b: number, c: number) => [number, number];
-    readonly kinetowasmplayer_lastError: (a: number) => [number, number];
-    readonly kinetowasmplayer_new: (a: number, b: number) => [number, number, number];
-    readonly kinetowasmplayer_overrideScalar: (a: number, b: number, c: number, d: number, e: number) => [number, number];
-    readonly kinetowasmplayer_pointerEvent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
-    readonly kinetowasmplayer_renderToCanvas: (a: number, b: number, c: number) => [number, number];
-    readonly kinetowasmplayer_setBool: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
-    readonly kinetowasmplayer_setNumber: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
-    readonly kinetowasmplayer_setTrigger: (a: number, b: number, c: number, d: number, e: number) => [number, number];
-    readonly kinetowasmplayer_takeFiredAudioEvents: (a: number) => any;
-    readonly kinetowasmplayer_transitionProgress: (a: number, b: number, c: number) => number;
     readonly kineto_active_audio_clips: (a: number) => number;
     readonly kineto_advance: (a: number, b: number) => number;
     readonly kineto_animations: (a: number) => number;
@@ -112,13 +167,43 @@ export interface InitOutput {
     readonly kineto_surface_last_error_message: () => number;
     readonly kineto_surface_resize: (a: number, b: number, c: number) => number;
     readonly kineto_take_fired_audio_events: (a: number, b: number) => number;
-    readonly __externref_table_alloc: () => number;
-    readonly __wbindgen_externrefs: WebAssembly.Table;
-    readonly __wbindgen_exn_store: (a: number) => void;
+    readonly __wbg_kinetowasmplayer_free: (a: number, b: number) => void;
+    readonly kinetowasmplayer_activeAudioClips: (a: number) => [number, number, number];
+    readonly kinetowasmplayer_activeState: (a: number, b: number, c: number) => [number, number];
+    readonly kinetowasmplayer_activeTransition: (a: number, b: number, c: number) => [number, number];
+    readonly kinetowasmplayer_advance: (a: number, b: number) => [number, number];
+    readonly kinetowasmplayer_animations: (a: number) => [number, number, number];
+    readonly kinetowasmplayer_audioAssets: (a: number) => [number, number, number];
+    readonly kinetowasmplayer_audioEvents: (a: number) => [number, number, number];
+    readonly kinetowasmplayer_backgroundColor: (a: number) => [number, number, number, number];
+    readonly kinetowasmplayer_documentPoint: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly kinetowasmplayer_hitTestDocumentPoint: (a: number, b: number, c: number) => [number, number];
+    readonly kinetowasmplayer_isPlaying: (a: number) => number;
+    readonly kinetowasmplayer_lastError: (a: number) => [number, number];
+    readonly kinetowasmplayer_machineInputs: (a: number, b: number, c: number) => [number, number, number];
+    readonly kinetowasmplayer_new: (a: number, b: number) => [number, number, number];
+    readonly kinetowasmplayer_overrideScalar: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly kinetowasmplayer_pause: (a: number) => void;
+    readonly kinetowasmplayer_play: (a: number) => [number, number];
+    readonly kinetowasmplayer_pointerEvent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly kinetowasmplayer_pointerMoved: (a: number, b: number, c: number) => [number, number, number];
+    readonly kinetowasmplayer_renderToCanvas: (a: number, b: number, c: number) => [number, number];
+    readonly kinetowasmplayer_renderToCanvasElement: (a: number, b: any) => [number, number];
+    readonly kinetowasmplayer_selectAnimation: (a: number, b: number, c: number) => [number, number];
+    readonly kinetowasmplayer_setBlurFallback: (a: number, b: number) => void;
+    readonly kinetowasmplayer_setBool: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly kinetowasmplayer_setNumber: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly kinetowasmplayer_setTrigger: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly kinetowasmplayer_stateMachines: (a: number) => [number, number, number];
+    readonly kinetowasmplayer_takeFiredAudioEvents: (a: number) => any;
+    readonly kinetowasmplayer_transitionProgress: (a: number, b: number, c: number) => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
-    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_exn_store: (a: number) => void;
+    readonly __externref_table_alloc: () => number;
+    readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __externref_table_dealloc: (a: number) => void;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

@@ -522,3 +522,397 @@ fn the_c_abi_refuses_an_animation_the_document_does_not_have() {
 
     unsafe { kineto_destroy(player) };
 }
+
+// ── Timeline audio of clips a state machine plays (runtime parity, part G) ──
+//
+// The editor shows the clip a state plays, so the runtime must sound that
+// clip's soundtrack — not only the clip the host happened to select.
+
+mod state_played {
+    use kineto_engine::format::generated::kineto::{
+        finish_document_buffer, Animation, AnimationArgs, AudioAssetInfo, AudioAssetInfoArgs,
+        AudioTrack, AudioTrackArgs, BlendPoint, BlendPointArgs, Document, DocumentArgs,
+        InputKind, LoopMode, SMLayer, SMLayerArgs, SMState, SMStateArgs, SMStateKind,
+        SMTransition, SMTransitionArgs, StateMachine, StateMachineArgs, StateMachineInput,
+        StateMachineInputArgs, TransitionCondition, TransitionConditionArgs,
+        TransitionConditionKind,
+    };
+    use kineto_engine::player::KinetoPlayer;
+
+    type Fbb<'a> = flatbuffers::FlatBufferBuilder<'a>;
+
+    fn clip<'a>(
+        fbb: &mut Fbb<'a>,
+        id: &str,
+        duration: f32,
+        loop_mode: LoopMode,
+    ) -> flatbuffers::WIPOffset<Animation<'a>> {
+        let id = fbb.create_string(id);
+        Animation::create(
+            fbb,
+            &AnimationArgs {
+                id: Some(id),
+                name: Some(id),
+                duration,
+                loop_: loop_mode != LoopMode::OneShot,
+                loop_mode,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn state<'a>(
+        fbb: &mut Fbb<'a>,
+        id: &str,
+        clip_id: &str,
+    ) -> flatbuffers::WIPOffset<SMState<'a>> {
+        let id = fbb.create_string(id);
+        let clip_id = fbb.create_string(clip_id);
+        SMState::create(
+            fbb,
+            &SMStateArgs {
+                id: Some(id),
+                name: Some(id),
+                clip_id: Some(clip_id),
+                speed: 1.0,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Four looping clips, each carrying one 3 s soundtrack from t = 0:
+    /// `clip-a` (volume 1), `clip-b` (volume 0.5), the ping-pong `clip-c`
+    /// and `clip-host`, which no state plays. The base layer holds `s-a`,
+    /// `s-b` and a 1D blend of the two on `mix`; `go` crossfades `s-a` → `s-b`
+    /// over a linear second. With `with_layer`, an `fx` layer plays `clip-c`.
+    pub fn stage(initial: &str, with_layer: bool) -> Vec<u8> {
+        let mut fbb = Fbb::with_capacity(4096);
+
+        let clips = [
+            clip(&mut fbb, "clip-a", 4.0, LoopMode::Loop),
+            clip(&mut fbb, "clip-b", 4.0, LoopMode::Loop),
+            clip(&mut fbb, "clip-c", 2.0, LoopMode::PingPong),
+            clip(&mut fbb, "clip-host", 4.0, LoopMode::Loop),
+        ];
+        let animations = fbb.create_vector(&clips);
+
+        let mut assets = Vec::new();
+        let mut tracks = Vec::new();
+        for (key, volume) in [("a", 1.0f32), ("b", 0.5), ("c", 1.0), ("host", 1.0)] {
+            let asset_id = fbb.create_string(&format!("asset-{key}"));
+            let file = fbb.create_string(&format!("{key}.wav"));
+            assets.push(AudioAssetInfo::create(
+                &mut fbb,
+                &AudioAssetInfoArgs {
+                    id: Some(asset_id),
+                    name: Some(file),
+                    duration: 3.0,
+                    ..Default::default()
+                },
+            ));
+            let track_id = fbb.create_string(&format!("track-{key}"));
+            let clip_id = fbb.create_string(&format!("clip-{key}"));
+            tracks.push(AudioTrack::create(
+                &mut fbb,
+                &AudioTrackArgs {
+                    id: Some(track_id),
+                    asset_id: Some(asset_id),
+                    clip_id: Some(clip_id),
+                    volume,
+                    ..Default::default()
+                },
+            ));
+        }
+        let audio_assets = fbb.create_vector(&assets);
+        let audio_tracks = fbb.create_vector(&tracks);
+
+        let go_id = fbb.create_string("input-go");
+        let go_name = fbb.create_string("go");
+        let go = StateMachineInput::create(
+            &mut fbb,
+            &StateMachineInputArgs {
+                id: Some(go_id),
+                name: Some(go_name),
+                kind: InputKind::Trigger,
+                ..Default::default()
+            },
+        );
+        let mix_id = fbb.create_string("input-mix");
+        let mix_name = fbb.create_string("mix");
+        let mix = StateMachineInput::create(
+            &mut fbb,
+            &StateMachineInputArgs {
+                id: Some(mix_id),
+                name: Some(mix_name),
+                kind: InputKind::Number,
+                ..Default::default()
+            },
+        );
+        let inputs = fbb.create_vector(&[go, mix]);
+
+        let s_a = state(&mut fbb, "s-a", "clip-a");
+        let s_b = state(&mut fbb, "s-b", "clip-b");
+        let point_a_clip = fbb.create_string("clip-a");
+        let point_a = BlendPoint::create(
+            &mut fbb,
+            &BlendPointArgs {
+                clip_id: Some(point_a_clip),
+                x: 0.0,
+                ..Default::default()
+            },
+        );
+        let point_b_clip = fbb.create_string("clip-b");
+        let point_b = BlendPoint::create(
+            &mut fbb,
+            &BlendPointArgs {
+                clip_id: Some(point_b_clip),
+                x: 1.0,
+                ..Default::default()
+            },
+        );
+        let points = fbb.create_vector(&[point_a, point_b]);
+        let blend_id = fbb.create_string("s-blend");
+        let blend_clip = fbb.create_string("");
+        let blend_input = fbb.create_string("input-mix");
+        let s_blend = SMState::create(
+            &mut fbb,
+            &SMStateArgs {
+                id: Some(blend_id),
+                name: Some(blend_id),
+                clip_id: Some(blend_clip),
+                speed: 1.0,
+                kind: SMStateKind::Blend1D,
+                input_id_x: Some(blend_input),
+                blend_points: Some(points),
+                ..Default::default()
+            },
+        );
+        let states = fbb.create_vector(&[s_a, s_b, s_blend]);
+
+        let condition_input = fbb.create_string("input-go");
+        let condition = TransitionCondition::create(
+            &mut fbb,
+            &TransitionConditionArgs {
+                kind: TransitionConditionKind::TriggerFired,
+                input_id: Some(condition_input),
+                ..Default::default()
+            },
+        );
+        let conditions = fbb.create_vector(&[condition]);
+        let t_id = fbb.create_string("t-go");
+        let t_from = fbb.create_string("s-a");
+        let t_to = fbb.create_string("s-b");
+        let transition = SMTransition::create(
+            &mut fbb,
+            &SMTransitionArgs {
+                id: Some(t_id),
+                from_state_id: Some(t_from),
+                to_state_id: Some(t_to),
+                conditions: Some(conditions),
+                duration_seconds: 1.0,
+                easing: 0,
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let transitions = fbb.create_vector(&[transition]);
+
+        let layers = with_layer.then(|| {
+            let s_c = state(&mut fbb, "s-c", "clip-c");
+            let layer_states = fbb.create_vector(&[s_c]);
+            let layer_id = fbb.create_string("layer-fx");
+            let layer_name = fbb.create_string("fx");
+            let layer_initial = fbb.create_string("s-c");
+            let layer = SMLayer::create(
+                &mut fbb,
+                &SMLayerArgs {
+                    id: Some(layer_id),
+                    name: Some(layer_name),
+                    enabled: true,
+                    initial_state_id: Some(layer_initial),
+                    states: Some(layer_states),
+                    ..Default::default()
+                },
+            );
+            fbb.create_vector(&[layer])
+        });
+
+        let machine_id = fbb.create_string("machine");
+        let initial = fbb.create_string(initial);
+        let machine = StateMachine::create(
+            &mut fbb,
+            &StateMachineArgs {
+                id: Some(machine_id),
+                name: Some(machine_id),
+                initial_state_id: Some(initial),
+                states: Some(states),
+                transitions: Some(transitions),
+                inputs: Some(inputs),
+                layers,
+                ..Default::default()
+            },
+        );
+        let machines = fbb.create_vector(&[machine]);
+
+        let name = fbb.create_string("Stage");
+        let document = Document::create(
+            &mut fbb,
+            &DocumentArgs {
+                version: 1,
+                name: Some(name),
+                canvas_width: 400.0,
+                canvas_height: 300.0,
+                frame_rate: 60,
+                animations: Some(animations),
+                state_machines: Some(machines),
+                audio_assets: Some(audio_assets),
+                audio_tracks: Some(audio_tracks),
+                ..Default::default()
+            },
+        );
+        finish_document_buffer(&mut fbb, document);
+        fbb.finished_data().to_vec()
+    }
+
+    /// `(track, position, volume)` per audible clip, in reported order.
+    pub fn audible(player: &KinetoPlayer) -> Vec<(String, f64, f64)> {
+        player
+            .active_audio_clips()
+            .unwrap()
+            .into_iter()
+            .map(|(track, _, _, position, volume)| (track, position, volume))
+            .collect()
+    }
+
+    fn approx(actual: f64, expected: f64) -> bool {
+        (actual - expected).abs() < 1e-3
+    }
+
+    #[test]
+    fn a_state_plays_its_clips_soundtrack_without_the_host_selecting_it() {
+        let mut player = KinetoPlayer::load(stage("s-a", false)).unwrap();
+
+        // Before the machine runs, nothing has started a clock.
+        assert!(audible(&player).is_empty());
+
+        player.advance(0.5).unwrap();
+        let sounding = audible(&player);
+        assert_eq!(sounding.len(), 1, "{sounding:?}");
+        assert_eq!(sounding[0].0, "track-a");
+        assert!(approx(sounding[0].1, 0.5), "{sounding:?}");
+        assert!(approx(sounding[0].2, 1.0), "{sounding:?}");
+
+        // The state's own clock, wrapped into its looping clip: 4.5 s in is
+        // 0.5 s into the second pass.
+        player.advance(4.0).unwrap();
+        let sounding = audible(&player);
+        assert_eq!(sounding.len(), 1, "{sounding:?}");
+        assert!(approx(sounding[0].1, 0.5), "{sounding:?}");
+    }
+
+    #[test]
+    fn the_host_selected_clip_is_silent_while_a_machine_poses_the_artboard() {
+        let mut player = KinetoPlayer::load(stage("s-a", false)).unwrap();
+        player.select_animation("clip-host").unwrap();
+        player.play().unwrap();
+
+        // The machine has not run yet, so the host's clip is what is shown.
+        assert_eq!(
+            audible(&player)
+                .into_iter()
+                .map(|(track, ..)| track)
+                .collect::<Vec<_>>(),
+            vec!["track-host"]
+        );
+
+        // Now the machine poses the artboard, and its clip is what sounds.
+        player.advance(0.5).unwrap();
+        assert_eq!(
+            audible(&player)
+                .into_iter()
+                .map(|(track, ..)| track)
+                .collect::<Vec<_>>(),
+            vec!["track-a"]
+        );
+    }
+
+    #[test]
+    fn a_transition_crossfades_the_soundtracks() {
+        let mut player = KinetoPlayer::load(stage("s-a", false)).unwrap();
+        player.advance(0.5).unwrap();
+        player.set_trigger("machine", "go").unwrap();
+        player.advance(0.0).unwrap(); // starts the transition
+        player.advance(0.5).unwrap(); // halfway, linear
+
+        let sounding = audible(&player);
+        assert_eq!(sounding.len(), 2, "{sounding:?}");
+        assert_eq!(sounding[0].0, "track-a");
+        assert!(approx(sounding[0].2, 0.5), "source fades out: {sounding:?}");
+        assert_eq!(sounding[1].0, "track-b");
+        assert!(approx(sounding[1].1, 0.5), "destination's own clock: {sounding:?}");
+        assert!(approx(sounding[1].2, 0.25), "0.5 track × 0.5 fade: {sounding:?}");
+
+        player.advance(0.6).unwrap(); // the transition completes
+        let sounding = audible(&player);
+        assert_eq!(sounding.len(), 1, "{sounding:?}");
+        assert_eq!(sounding[0].0, "track-b");
+        assert!(approx(sounding[0].2, 0.5), "{sounding:?}");
+    }
+
+    #[test]
+    fn a_blend_state_sounds_each_member_at_its_weight() {
+        let mut player = KinetoPlayer::load(stage("s-blend", false)).unwrap();
+        player.set_number("machine", "mix", 0.25).unwrap();
+        player.advance(1.0).unwrap();
+
+        let sounding = audible(&player);
+        assert_eq!(sounding.len(), 2, "{sounding:?}");
+        assert_eq!(sounding[0].0, "track-a");
+        assert!(approx(sounding[0].2, 0.75), "{sounding:?}");
+        assert_eq!(sounding[1].0, "track-b");
+        assert!(approx(sounding[1].2, 0.125), "0.5 track × 0.25 weight: {sounding:?}");
+    }
+
+    #[test]
+    fn every_layer_sounds_its_own_clip_and_a_ping_pong_way_back_is_silent() {
+        let mut player = KinetoPlayer::load(stage("s-a", true)).unwrap();
+        player.advance(0.5).unwrap();
+
+        let tracks: Vec<String> = audible(&player).into_iter().map(|(t, ..)| t).collect();
+        assert_eq!(tracks, vec!["track-a", "track-c"]);
+
+        // 2.5 s into a 2 s ping-pong clip is on the way back: silence for
+        // that layer, while the base layer's looping clip keeps sounding.
+        player.advance(2.0).unwrap();
+        let tracks: Vec<String> = audible(&player).into_iter().map(|(t, ..)| t).collect();
+        assert_eq!(tracks, vec!["track-a"]);
+
+        // Forward again on the next pass: 4.5 s is 0.5 s into the clip.
+        player.advance(2.0).unwrap();
+        let sounding = audible(&player);
+        assert_eq!(sounding.len(), 2, "{sounding:?}");
+        assert!(approx(sounding[1].1, 0.5), "{sounding:?}");
+    }
+
+    #[test]
+    fn the_c_abi_reports_a_state_played_soundtrack() {
+        use kineto_engine::ffi::c::{
+            kineto_active_audio_clips, kineto_advance, kineto_destroy, kineto_load,
+            KinetoStatus,
+        };
+        use std::ffi::CStr;
+
+        let bytes = stage("s-a", false);
+        let mut status = KinetoStatus::LoadFailed;
+        let player = unsafe { kineto_load(bytes.as_ptr(), bytes.len(), &mut status) };
+        assert_eq!(status, KinetoStatus::Ok);
+        assert_eq!(unsafe { kineto_advance(player, 0.5) }, KinetoStatus::Ok);
+
+        let records = unsafe { kineto_active_audio_clips(player) };
+        let records = unsafe { CStr::from_ptr(records) }.to_str().unwrap().to_owned();
+        let fields: Vec<&str> = records.split('\t').collect();
+        assert_eq!(fields[..3], ["track-a", "asset-a", "a.wav"], "{records}");
+
+        unsafe { kineto_destroy(player) };
+    }
+}

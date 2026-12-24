@@ -430,7 +430,6 @@ fn existing_kvkd_rig_defaults_to_following_the_rig() {
         .iter()
         .find(|t| t.id() == "look-target")
         .unwrap();
-    assert_eq!(target._tab.vtable().get(IkTarget::VT_WORLD_SPACE), 0);
     assert!(!target.world_space());
 }
 

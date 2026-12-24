@@ -393,6 +393,25 @@ final class KinetoTimelineAudioTests: XCTestCase {
         XCTAssertTrue(voice.isPlaying, "and started again afterwards")
     }
 
+    /// A loop of half a second never drifts past the tolerance, so the voice
+    /// used to finish once and stay silent.
+    func testALoopShorterThanTheToleranceRestarts() {
+        let factory = FakeSoundFactory()
+        let timeline = makeTimeline(factory)
+        timeline.sync([clip(position: 0.48)])
+        let voice = factory.made[0]
+        voice.seekedTo = nil
+        voice.reportedPosition = 0.5
+
+        // One frame of a timeline playing in reverse is not a jump.
+        timeline.sync([clip(position: 0.44)])
+        XCTAssertNil(voice.seekedTo)
+
+        timeline.sync([clip(position: 0.01)])
+        XCTAssertEqual(voice.seekedTo, 0.01)
+        XCTAssertTrue(voice.isPlaying)
+    }
+
     /// Two clocks that run independently drift apart forever. Re-seeking on
     /// that drift clicks periodically; a fraction of a second of slip does not.
     func testOrdinaryDriftIsLeftAlone() {
