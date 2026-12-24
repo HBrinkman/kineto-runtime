@@ -58,18 +58,6 @@ SYMBOLS=(
   _kineto_surface_last_error_message
   _kineto_surface_resize
   _kineto_take_fired_audio_events
-  # Convert to vectors (ios/Flutter/VectorizeFFI.xcconfig,
-  # lib/src/ffi/vectorize_bindings.dart).
-  _vectorize_start
-  _vectorize_progress
-  _vectorize_cancel
-  _vectorize_wait
-  _vectorize_result
-  _vectorize_result_info
-  _vectorize_error_code
-  _vectorize_error_message
-  _vectorize_free
-  _vectorize_engine_version
 )
 
 defined="$(nm -gU "$BINARY" 2>/dev/null || true)"
