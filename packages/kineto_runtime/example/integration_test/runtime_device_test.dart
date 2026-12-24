@@ -87,13 +87,17 @@ void main() {
 
     await tester.tapAt(tester.getCenter(find.byType(KinetoPlayerView)));
 
-    expect(fired, hasLength(2));
-    expect(fired.first, (KinetoPointerEvent.down, 1));
-    expect(fired.last.$1, KinetoPointerEvent.up);
+    // A lifted finger is over nothing any more, so the up is followed by an exit.
+    expect(fired.map((entry) => entry.$1), [
+      KinetoPointerEvent.down,
+      KinetoPointerEvent.up,
+      KinetoPointerEvent.exit,
+    ]);
+    expect(fired.first.$2, 1);
     expect(player.takeFiredAudioEvents(), contains('event-click'));
 
     await tester.tapAt(const Offset(2, 2));
-    expect(fired[fired.length - 2], (KinetoPointerEvent.down, 0));
+    expect(fired[3], (KinetoPointerEvent.down, 0));
   });
 
   testWidgets('a cancelled drag releases the pointer', (tester) async {
@@ -112,7 +116,53 @@ void main() {
     final gesture = await tester.startGesture(center);
     await gesture.moveBy(const Offset(5, 5));
     await gesture.cancel();
-    expect(fired, [KinetoPointerEvent.down, KinetoPointerEvent.up]);
+    expect(fired, [
+      KinetoPointerEvent.down,
+      KinetoPointerEvent.up,
+      KinetoPointerEvent.exit,
+    ]);
+  });
+
+  testWidgets('a view removed during a press ends it on the player', (tester) async {
+    // The heart listens for an exit, which only fires while the pointer is on it.
+    const heart = Offset(270, 290);
+    int exit(KinetoPlayer player) =>
+        player.pointerEvent(KinetoPointerEvent.exit, heart.dx, heart.dy);
+
+    final control = await KinetoPlayer.loadAsset('assets/gallery/button.kvk');
+    addTearDown(control.dispose);
+    // A finger that lands enters and presses at once.
+    final pressed =
+        control.pointerEvent(KinetoPointerEvent.down, heart.dx, heart.dy);
+    expect(pressed, greaterThan(0));
+    expect(exit(control), 1, reason: 'a held press leaves the pointer on the heart');
+
+    final player = await KinetoPlayer.loadAsset('assets/gallery/button.kvk');
+    addTearDown(player.dispose);
+    final fired = <(KinetoPointerEvent, int)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 320,
+            height: 240,
+            child: KinetoPlayerView(
+              player: player,
+              onPointerEvent: (event, count) => fired.add((event, count)),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    final corner = tester.getTopLeft(find.byType(KinetoPlayerView));
+    final gesture = await tester.startGesture(corner + heart * (320 / 800));
+    expect(fired, [(KinetoPointerEvent.down, pressed)]);
+
+    await tester.pumpWidget(const SizedBox());
+    expect(exit(player), 0, reason: 'the removed view already sent the exit');
+    expect(fired, hasLength(1), reason: 'the departing host is not called');
+    await gesture.up();
   });
 
   testWidgets('swapping players and autoplay keeps each view on its own reference',

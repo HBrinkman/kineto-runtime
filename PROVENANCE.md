@@ -78,7 +78,7 @@ paths and generated output:
 
 | Date | Source commit | Notes |
 | --- | --- | --- |
-| 2026-12-24 | `b1ace81f5553f622224840dbc35338a04956037c` (runtime paths) | three-way merge with the changes above; the same paths stay excluded |
+| 2026-12-24 | `40cbffd075d07cb9b12b796debf7b651e60e2343` (runtime paths) | three-way merge with the changes above; the same paths stay excluded |
 
 That sync also brings `packages/kineto_runtime/example/assets/gallery/*.kvk`,
 generated from plain shapes by a test in the source repository. `text.kvk`

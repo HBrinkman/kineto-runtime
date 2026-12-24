@@ -28,7 +28,7 @@ GPU drivers.
 | iOS (Swift) | `Package.swift` (root), `runtimes/swift/KinetoRuntime` | Metal via wgpu/vello | Package: the distribution zip and the root package link into new consumer packages for device and simulator; the package's own tests and `examples/ios-swiftui` build for both. XCTests not run here (CI runs them on a simulator). Upstream simulator for logic | local Swift package after `scripts/bootstrap.sh ios`; zip binary target after a release |
 | Flutter iOS | `packages/kineto_runtime` | Metal platform view | Package: a new app on the staged package builds for device (release, Swift Package Manager and CocoaPods; all FFI symbols linked) and simulator. Upstream simulator for logic; rendering **not proven** | path dependency on a built clone; staged pub package |
 | Android (Kotlin) | `runtimes/android/KinetoRuntime` | Vulkan/GLES via wgpu/vello | Compile: library (AAR) and `sample` APK build. Emulator (local run, 2026-12-24): the library's and the sample's device tests, including every gallery document drawn | Gradle module after `scripts/bootstrap.sh android` |
-| Flutter Android | `packages/kineto_runtime` | native `SurfaceView` | Package: a new app on the staged package builds an APK with both ABIs. Upstream emulator | path dependency on a built clone; staged pub package |
+| Flutter Android | `packages/kineto_runtime` | native `SurfaceView` | Package: a new app on the staged package builds an APK with both ABIs. Emulator (local run, 2026-12-24): device tests, and the smoke script's draw, tap and resume | path dependency on a built clone; staged pub package |
 | Flutter desktop (macOS/Linux) | `packages/kineto_runtime` | none: FFI logic only, `unsupported` for views | Host (macOS) Dart tests; CI workflow (Linux) | path dependency |
 | Windows, tvOS, visionOS, Mac Catalyst, macOS native | — | — | none | not supported |
 
@@ -59,7 +59,8 @@ Flutter runners read the same table but were not run here).
   the page. Playback was not listened to on a device.
 - Android: a transparent document shows black (`SurfaceView` is opaque). The
   first surface compiles GPU pipelines on the main thread; the cost on real
-  devices is unmeasured.
+  devices is unmeasured. On a busy emulator with a software GPU it took long
+  enough for Android's "isn't responding" dialog.
 - A view on any platform reports a renderer failure rather than crashing; there
   is no fallback renderer.
 - The staged Swift zip and Flutter package carry the Rust crates' license
