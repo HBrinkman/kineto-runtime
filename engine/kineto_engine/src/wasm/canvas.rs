@@ -250,8 +250,6 @@ impl Renderer<'_> {
     }
 
     fn draw_command(&mut self, command: &RenderCommand) -> Result<(), String> {
-        // `command.clip` is not read: a mask arrives as a mask layer, which
-        // masks with the mask's alpha where the clip only cut its outline.
         let m = multiply(multiply(self.base, command.parent), render_affine(command.transform));
 
         // A non-Normal blend composites the whole node — shadows, fills,

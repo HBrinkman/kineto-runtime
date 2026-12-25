@@ -43,6 +43,14 @@ typedef struct KinetoPlayerHandle KinetoPlayerHandle;
 /**
  * Load a `.kvk` FlatBuffer into an opaque runtime player.
  *
+ * A player may be used from any thread, but by one call at a time: no function
+ * here may run on a player while another still does, and text a call returns
+ * lives only until the next call. A host with several threads locks around both.
+ * Creating, resizing and destroying a surface belongs on the thread that draws.
+ *
+ * A call that hits an internal error returns a failure status, and every later
+ * call on that player does too; `kineto_last_error_message` says what happened.
+ *
  * Returns null on failure. When `out_status` is non-null, it receives a
  * `KinetoStatus` value.
  *

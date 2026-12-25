@@ -70,6 +70,10 @@ jobs:
           npx playwright install --with-deps chromium
           node examples/web/smoke.mjs
 
+      - name: Web engine errors stay inside the player
+        working-directory: runtimes/web
+        run: npm run test:errors
+
       - name: Web opacity regression (headless Chromium)
         working-directory: runtimes/web
         run: npm run test:opacity

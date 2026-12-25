@@ -24,11 +24,9 @@ pub struct KinetoPlayerHandle {
     /// `kineto_destroy` gives one up.
     references: AtomicUsize,
     player: KinetoPlayer,
-    #[cfg_attr(
-        not(any(feature = "metal-render", feature = "android-render")),
-        allow(dead_code)
-    )]
-    bytes: Vec<u8>,
+    /// Whether a call on this player panicked. Its state may be half written, so
+    /// every later call is refused; `last_error` keeps what went wrong.
+    failed: bool,
     last_frame: Option<EvaluatedFrame>,
     last_error: CString,
     /// Newline-joined ids of the sounds fired since the host last collected
@@ -54,12 +52,12 @@ static SURFACE_LAST_ERROR: OnceLock<Mutex<CString>> = OnceLock::new();
 static NULL_PLAYER_ERROR: OnceLock<CString> = OnceLock::new();
 
 impl KinetoPlayerHandle {
-    fn new(bytes: Vec<u8>, mut player: KinetoPlayer) -> Result<Self, format::InvalidFlatbuffer> {
+    fn new(mut player: KinetoPlayer) -> Result<Self, format::LoadError> {
         let last_frame = Some(player.play()?);
         Ok(Self {
             references: AtomicUsize::new(1),
             player,
-            bytes,
+            failed: false,
             last_frame,
             last_error: make_empty_c_string(),
             fired_audio: make_empty_c_string(),
@@ -70,6 +68,13 @@ impl KinetoPlayerHandle {
             active_audio: make_empty_c_string(),
             audio_assets: make_empty_c_string(),
         })
+    }
+
+    fn fail(&mut self, panic: &str) {
+        self.failed = true;
+        self.set_error(format!(
+            "the player stopped after an internal error: {panic}"
+        ));
     }
 
     fn set_error(&mut self, message: impl Into<String>) {
@@ -84,20 +89,16 @@ fn set_surface_error(message: impl Into<String>) {
     }
 }
 
-/// Runs a GPU call so a panic in it becomes an error rather than an abort.
+/// Runs `body` so a panic in it becomes an error rather than an abort.
 ///
-/// wgpu and vello panic on validation failures, and a panic cannot cross
-/// `extern "C"`: the process dies, taking the host app with it, on a machine whose
-/// driver happens to refuse something. A runtime embedded in someone else's app
-/// reports that instead. The iOS simulator is such a machine: it lacks the indirect
-/// execution vello needs. On Android a hook keeps the panic's location in logcat,
+/// A panic cannot cross `extern "C"`: the process dies, taking the host app with
+/// it. A runtime embedded in someone else's app reports that instead, whether the
+/// cause is a document nobody foresaw or a driver that refuses something (wgpu and
+/// vello panic on validation failures; the iOS simulator lacks the indirect
+/// execution vello needs). On Android a hook keeps the panic's location in logcat,
 /// since Rust's stderr is discarded there.
-#[cfg(any(
-    feature = "metal-render",
-    all(feature = "android-render", target_os = "android")
-))]
-fn guard_gpu_call<T>(body: impl FnOnce() -> T) -> Result<T, String> {
-    #[cfg(target_os = "android")]
+fn guard<T>(body: impl FnOnce() -> T) -> Result<T, String> {
+    #[cfg(all(feature = "android-render", target_os = "android"))]
     {
         static HOOK: OnceLock<()> = OnceLock::new();
         HOOK.get_or_init(|| {
@@ -111,11 +112,66 @@ fn guard_gpu_call<T>(body: impl FnOnce() -> T) -> Result<T, String> {
             .downcast_ref::<&str>()
             .map(|message| (*message).to_owned())
             .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "the renderer panicked".to_owned())
+            .unwrap_or_else(|| "the engine panicked".to_owned())
     })
 }
 
+/// Runs a call on a player. One that panics returns `failure`, and so does every
+/// call after it; `kineto_last_error_message` says why.
+fn player_call(
+    player: *mut KinetoPlayerHandle,
+    failure: KinetoStatus,
+    call: impl FnOnce(&mut KinetoPlayerHandle) -> KinetoStatus,
+) -> KinetoStatus {
+    // SAFETY: every caller is an export whose contract is that `player` is null
+    // or a live handle that no other call is using.
+    let Some(handle) = (unsafe { player.as_mut() }) else {
+        return KinetoStatus::NullPointer;
+    };
+    if handle.failed {
+        return failure;
+    }
+    guard(|| call(handle)).unwrap_or_else(|panic| {
+        handle.fail(&panic);
+        failure
+    })
+}
+
+/// Runs a call that answers in text, and keeps the text in `buffer` so the
+/// returned pointer outlives the call. A failed player answers with nothing.
+fn player_text(
+    player: *mut KinetoPlayerHandle,
+    buffer: impl FnOnce(&mut KinetoPlayerHandle) -> &mut CString,
+    call: impl FnOnce(&mut KinetoPlayerHandle) -> String,
+) -> *const c_char {
+    // SAFETY: as in `player_call`.
+    let Some(handle) = (unsafe { player.as_mut() }) else {
+        return NULL_PLAYER_ERROR
+            .get_or_init(|| make_c_string("null player"))
+            .as_ptr();
+    };
+    let text = if handle.failed {
+        String::new()
+    } else {
+        guard(|| call(handle)).unwrap_or_else(|panic| {
+            handle.fail(&panic);
+            String::new()
+        })
+    };
+    let buffer = buffer(handle);
+    *buffer = make_c_string(text);
+    buffer.as_ptr()
+}
+
 /// Load a `.kvk` FlatBuffer into an opaque runtime player.
+///
+/// A player may be used from any thread, but by one call at a time: no function
+/// here may run on a player while another still does, and text a call returns
+/// lives only until the next call. A host with several threads locks around both.
+/// Creating, resizing and destroying a surface belongs on the thread that draws.
+///
+/// A call that hits an internal error returns a failure status, and every later
+/// call on that player does too; `kineto_last_error_message` says what happened.
 ///
 /// Returns null on failure. When `out_status` is non-null, it receives a
 /// `KinetoStatus` value.
@@ -135,14 +191,12 @@ pub unsafe extern "C" fn kineto_load(
     }
 
     let bytes = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
-    match KinetoPlayer::load(bytes.clone())
-        .and_then(|player| KinetoPlayerHandle::new(bytes, player))
-    {
-        Ok(handle) => {
+    match guard(|| KinetoPlayer::load(bytes).and_then(KinetoPlayerHandle::new)) {
+        Ok(Ok(handle)) => {
             set_status(out_status, KinetoStatus::Ok);
             Box::into_raw(Box::new(handle))
         }
-        Err(_) => {
+        Ok(Err(_)) | Err(_) => {
             set_status(out_status, KinetoStatus::LoadFailed);
             ptr::null_mut()
         }
@@ -156,21 +210,20 @@ pub unsafe extern "C" fn kineto_load(
 /// `player` must be a pointer returned by `kineto_load`.
 #[no_mangle]
 pub unsafe extern "C" fn kineto_advance(player: *mut KinetoPlayerHandle, dt: f64) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
+    player_call(player, KinetoStatus::AdvanceFailed, |handle| {
 
-    match handle.player.advance(dt) {
-        Ok(frame) => {
-            handle.last_frame = Some(frame);
-            handle.set_error("");
-            KinetoStatus::Ok
+        match handle.player.advance(dt) {
+            Ok(frame) => {
+                handle.last_frame = Some(frame);
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error.to_string());
+                KinetoStatus::AdvanceFailed
+            }
         }
-        Err(error) => {
-            handle.set_error(error.to_string());
-            KinetoStatus::AdvanceFailed
-        }
-    }
+    })
 }
 
 /// Render the last evaluated frame to an opaque surface.
@@ -188,84 +241,85 @@ pub unsafe extern "C" fn kineto_render(
     player: *mut KinetoPlayerHandle,
     surface: *mut c_void,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    if surface.is_null() {
-        handle.set_error("surface pointer is null");
-        return KinetoStatus::NullPointer;
-    }
-    let Some(frame) = handle.last_frame.as_ref() else {
-        handle.set_error("no evaluated frame available");
-        return KinetoStatus::InvalidArgument;
-    };
+    player_call(player, KinetoStatus::RenderFailed, |handle| {
+        if surface.is_null() {
+            handle.set_error("surface pointer is null");
+            return KinetoStatus::NullPointer;
+        }
+        let Some(frame) = handle.last_frame.as_ref() else {
+            handle.set_error("no evaluated frame available");
+            return KinetoStatus::InvalidArgument;
+        };
 
-    #[cfg(all(feature = "android-render", target_os = "android"))]
-    {
-        let document = match format::load(&handle.bytes) {
-            Ok(document) => document,
-            Err(error) => {
-                handle.set_error(error.to_string());
-                return KinetoStatus::RenderFailed;
-            }
-        };
-        let render_scene = crate::render::build_render_scene(document, frame);
-        let surface = unsafe { &mut *(surface as *mut crate::render::AndroidRenderSurface) };
-        return match guard_gpu_call(|| surface.render_scene(&render_scene)) {
-            Ok(Ok(())) => {
-                handle.set_error("");
-                KinetoStatus::Ok
-            }
-            Ok(Err(error)) => {
-                handle.set_error(format!("{error:?}"));
-                KinetoStatus::RenderFailed
-            }
-            Err(panic) => {
-                handle.set_error(panic);
-                KinetoStatus::RenderFailed
-            }
-        };
-    }
+        #[cfg(all(feature = "android-render", target_os = "android"))]
+        {
+            let document = match handle.player.document() {
+                Ok(document) => document,
+                Err(error) => {
+                    handle.set_error(error.to_string());
+                    return KinetoStatus::RenderFailed;
+                }
+            };
+            let surface = unsafe { &mut *(surface as *mut crate::render::AndroidRenderSurface) };
+            return match guard(|| {
+                surface.render_scene(&crate::render::build_render_scene(document, frame))
+            }) {
+                Ok(Ok(())) => {
+                    handle.set_error("");
+                    KinetoStatus::Ok
+                }
+                Ok(Err(error)) => {
+                    handle.set_error(format!("{error:?}"));
+                    KinetoStatus::RenderFailed
+                }
+                Err(panic) => {
+                    handle.set_error(panic);
+                    KinetoStatus::RenderFailed
+                }
+            };
+        }
 
-    #[cfg(all(
-        feature = "metal-render",
-        not(all(feature = "android-render", target_os = "android"))
-    ))]
-    {
-        let document = match format::load(&handle.bytes) {
-            Ok(document) => document,
-            Err(error) => {
-                handle.set_error(error.to_string());
-                return KinetoStatus::RenderFailed;
-            }
-        };
-        let render_scene = crate::render::build_render_scene(document, frame);
-        let surface = unsafe { &mut *(surface as *mut crate::render::MetalRenderSurface<'static>) };
-        return match guard_gpu_call(|| surface.render_scene(&render_scene)) {
-            Ok(Ok(())) => {
-                handle.set_error("");
-                KinetoStatus::Ok
-            }
-            Ok(Err(error)) => {
-                handle.set_error(format!("{error:?}"));
-                KinetoStatus::RenderFailed
-            }
-            Err(panic) => {
-                handle.set_error(panic);
-                KinetoStatus::RenderFailed
-            }
-        };
-    }
+        #[cfg(all(
+            feature = "metal-render",
+            not(all(feature = "android-render", target_os = "android"))
+        ))]
+        {
+            let document = match handle.player.document() {
+                Ok(document) => document,
+                Err(error) => {
+                    handle.set_error(error.to_string());
+                    return KinetoStatus::RenderFailed;
+                }
+            };
+            let surface = unsafe { &mut *(surface as *mut crate::render::MetalRenderSurface<'static>) };
+            return match guard(|| {
+                surface.render_scene(&crate::render::build_render_scene(document, frame))
+            }) {
+                Ok(Ok(())) => {
+                    handle.set_error("");
+                    KinetoStatus::Ok
+                }
+                Ok(Err(error)) => {
+                    handle.set_error(format!("{error:?}"));
+                    KinetoStatus::RenderFailed
+                }
+                Err(panic) => {
+                    handle.set_error(panic);
+                    KinetoStatus::RenderFailed
+                }
+            };
+        }
 
-    #[cfg(not(any(
-        feature = "metal-render",
-        all(feature = "android-render", target_os = "android")
-    )))]
-    {
-        let _ = frame;
-        handle.set_error("kineto_render requires a platform render feature");
-        KinetoStatus::Unsupported
-    }
+        #[cfg(not(any(
+            feature = "metal-render",
+            all(feature = "android-render", target_os = "android")
+        )))]
+        {
+            let _ = frame;
+            handle.set_error("kineto_render requires a platform render feature");
+            KinetoStatus::Unsupported
+        }
+    })
 }
 
 /// Create an opaque render surface from a `CAMetalLayer`.
@@ -299,7 +353,7 @@ pub unsafe extern "C" fn kineto_surface_create_from_ca_metal_layer(
     {
         let size = crate::render::SurfaceSize::new(width, height)
             .expect("surface dimensions were validated");
-        let created = guard_gpu_call(|| unsafe {
+        let created = guard(|| unsafe {
             crate::render::MetalRenderSurface::from_ca_metal_layer(layer, size)
         });
         match created {
@@ -361,7 +415,7 @@ pub unsafe extern "C" fn kineto_surface_create_from_android_native_window(
     {
         let size = crate::render::SurfaceSize::new(width, height)
             .expect("surface dimensions were validated");
-        let created = guard_gpu_call(|| unsafe {
+        let created = guard(|| unsafe {
             crate::render::AndroidRenderSurface::from_anative_window(window, size)
         });
         match created {
@@ -425,7 +479,7 @@ pub unsafe extern "C" fn kineto_surface_resize(
         let size = crate::render::SurfaceSize::new(width, height)
             .expect("surface dimensions were validated");
         let surface = unsafe { &mut *(surface as *mut crate::render::AndroidRenderSurface) };
-        return match guard_gpu_call(|| surface.resize(size)) {
+        return match guard(|| surface.resize(size)) {
             Ok(()) => KinetoStatus::Ok,
             Err(panic) => {
                 set_surface_error(panic);
@@ -442,7 +496,7 @@ pub unsafe extern "C" fn kineto_surface_resize(
         let size = crate::render::SurfaceSize::new(width, height)
             .expect("surface dimensions were validated");
         let surface = unsafe { &mut *(surface as *mut crate::render::MetalRenderSurface<'static>) };
-        return match guard_gpu_call(|| surface.resize(size)) {
+        return match guard(|| surface.resize(size)) {
             Ok(()) => KinetoStatus::Ok,
             Err(panic) => {
                 set_surface_error(panic);
@@ -477,7 +531,7 @@ pub unsafe extern "C" fn kineto_surface_destroy(surface: *mut c_void) {
     {
         let surface = unsafe { Box::from_raw(surface as *mut crate::render::AndroidRenderSurface) };
         // A failed teardown leaks at worst; it must not take the host down.
-        let _ = guard_gpu_call(move || drop(surface));
+        let _ = guard(move || drop(surface));
         return;
     }
 
@@ -488,7 +542,7 @@ pub unsafe extern "C" fn kineto_surface_destroy(surface: *mut c_void) {
     {
         let surface =
             unsafe { Box::from_raw(surface as *mut crate::render::MetalRenderSurface<'static>) };
-        let _ = guard_gpu_call(move || drop(surface));
+        let _ = guard(move || drop(surface));
     }
 }
 
@@ -505,31 +559,30 @@ pub unsafe extern "C" fn kineto_set_bool(
     input_name: *const c_char,
     value: bool,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    let (state_machine_id, input_name) =
-        match unsafe { c_string_pair(state_machine_id, input_name) } {
-            Ok(values) => values,
-            Err(status) => {
-                handle.set_error("invalid state machine input identifiers");
-                return status;
-            }
-        };
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        let (state_machine_id, input_name) =
+            match unsafe { c_string_pair(state_machine_id, input_name) } {
+                Ok(values) => values,
+                Err(status) => {
+                    handle.set_error("invalid state machine input identifiers");
+                    return status;
+                }
+            };
 
-    match handle
-        .player
-        .set_bool(&state_machine_id, &input_name, value)
-    {
-        Ok(()) => {
-            handle.set_error("");
-            KinetoStatus::Ok
+        match handle
+            .player
+            .set_bool(&state_machine_id, &input_name, value)
+        {
+            Ok(()) => {
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error);
+                KinetoStatus::InvalidArgument
+            }
         }
-        Err(error) => {
-            handle.set_error(error);
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Pointer event kinds a host can deliver to the runtime.
@@ -574,30 +627,29 @@ pub unsafe extern "C" fn kineto_pointer_event(
     y: f64,
     fired_count: *mut u32,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
 
-    let kind = match event {
-        KinetoPointerEvent::Down => format::ListenerEventKind::PointerDown,
-        KinetoPointerEvent::Up => format::ListenerEventKind::PointerUp,
-        KinetoPointerEvent::Enter => format::ListenerEventKind::PointerEnter,
-        KinetoPointerEvent::Exit => format::ListenerEventKind::PointerExit,
-    };
+        let kind = match event {
+            KinetoPointerEvent::Down => format::ListenerEventKind::PointerDown,
+            KinetoPointerEvent::Up => format::ListenerEventKind::PointerUp,
+            KinetoPointerEvent::Enter => format::ListenerEventKind::PointerEnter,
+            KinetoPointerEvent::Exit => format::ListenerEventKind::PointerExit,
+        };
 
-    match handle.player.pointer_event(kind, x, y) {
-        Ok(fired) => {
-            if !fired_count.is_null() {
-                unsafe { *fired_count = fired.len() as u32 };
+        match handle.player.pointer_event(kind, x, y) {
+            Ok(fired) => {
+                if !fired_count.is_null() {
+                    unsafe { *fired_count = fired.len() as u32 };
+                }
+                handle.set_error("");
+                KinetoStatus::Ok
             }
-            handle.set_error("");
-            KinetoStatus::Ok
+            Err(error) => {
+                handle.set_error(error.to_string());
+                KinetoStatus::InvalidArgument
+            }
         }
-        Err(error) => {
-            handle.set_error(error.to_string());
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Deliver a pointer *move* — a drag rather than a tap.
@@ -622,19 +674,18 @@ pub unsafe extern "C" fn kineto_pointer_moved(
     x: f64,
     y: f64,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    match handle.player.pointer_moved(x, y) {
-        Ok(_) => {
-            handle.set_error("");
-            KinetoStatus::Ok
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        match handle.player.pointer_moved(x, y) {
+            Ok(_) => {
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error.to_string());
+                KinetoStatus::InvalidArgument
+            }
         }
-        Err(error) => {
-            handle.set_error(error.to_string());
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Convert a point on the drawable into document space.
@@ -659,28 +710,27 @@ pub unsafe extern "C" fn kineto_document_point(
     out_x: *mut f64,
     out_y: *mut f64,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    match handle
-        .player
-        .document_point(surface_width, surface_height, x, y)
-    {
-        Ok((dx, dy)) => {
-            if !out_x.is_null() {
-                unsafe { *out_x = dx };
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        match handle
+            .player
+            .document_point(surface_width, surface_height, x, y)
+        {
+            Ok((dx, dy)) => {
+                if !out_x.is_null() {
+                    unsafe { *out_x = dx };
+                }
+                if !out_y.is_null() {
+                    unsafe { *out_y = dy };
+                }
+                handle.set_error("");
+                KinetoStatus::Ok
             }
-            if !out_y.is_null() {
-                unsafe { *out_y = dy };
+            Err(error) => {
+                handle.set_error(error.to_string());
+                KinetoStatus::InvalidArgument
             }
-            handle.set_error("");
-            KinetoStatus::Ok
         }
-        Err(error) => {
-            handle.set_error(error.to_string());
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Writes the artboard background the surface clears to as four straight
@@ -696,23 +746,22 @@ pub unsafe extern "C" fn kineto_background_color(
     player: *mut KinetoPlayerHandle,
     out_rgba: *mut u8,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    if out_rgba.is_null() {
-        return KinetoStatus::NullPointer;
-    }
-    match handle.player.background_color() {
-        Ok(rgba) => {
-            unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), out_rgba, 4) };
-            handle.set_error("");
-            KinetoStatus::Ok
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        if out_rgba.is_null() {
+            return KinetoStatus::NullPointer;
         }
-        Err(error) => {
-            handle.set_error(error.to_string());
-            KinetoStatus::InvalidArgument
+        match handle.player.background_color() {
+            Ok(rgba) => {
+                unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), out_rgba, 4) };
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error.to_string());
+                KinetoStatus::InvalidArgument
+            }
         }
-    }
+    })
 }
 
 /// Set a number state-machine input to a normalised `0..1` value.
@@ -732,31 +781,30 @@ pub unsafe extern "C" fn kineto_set_number(
     input_name: *const c_char,
     value: f64,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    let (state_machine_id, input_name) =
-        match unsafe { c_string_pair(state_machine_id, input_name) } {
-            Ok(values) => values,
-            Err(status) => {
-                handle.set_error("invalid state machine input identifiers");
-                return status;
-            }
-        };
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        let (state_machine_id, input_name) =
+            match unsafe { c_string_pair(state_machine_id, input_name) } {
+                Ok(values) => values,
+                Err(status) => {
+                    handle.set_error("invalid state machine input identifiers");
+                    return status;
+                }
+            };
 
-    match handle
-        .player
-        .set_number(&state_machine_id, &input_name, value)
-    {
-        Ok(()) => {
-            handle.set_error("");
-            KinetoStatus::Ok
+        match handle
+            .player
+            .set_number(&state_machine_id, &input_name, value)
+        {
+            Ok(()) => {
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error);
+                KinetoStatus::InvalidArgument
+            }
         }
-        Err(error) => {
-            handle.set_error(error);
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Queue a trigger state-machine input.
@@ -771,28 +819,27 @@ pub unsafe extern "C" fn kineto_set_trigger(
     state_machine_id: *const c_char,
     input_name: *const c_char,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    let (state_machine_id, input_name) =
-        match unsafe { c_string_pair(state_machine_id, input_name) } {
-            Ok(values) => values,
-            Err(status) => {
-                handle.set_error("invalid state machine input identifiers");
-                return status;
-            }
-        };
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        let (state_machine_id, input_name) =
+            match unsafe { c_string_pair(state_machine_id, input_name) } {
+                Ok(values) => values,
+                Err(status) => {
+                    handle.set_error("invalid state machine input identifiers");
+                    return status;
+                }
+            };
 
-    match handle.player.set_trigger(&state_machine_id, &input_name) {
-        Ok(()) => {
-            handle.set_error("");
-            KinetoStatus::Ok
+        match handle.player.set_trigger(&state_machine_id, &input_name) {
+            Ok(()) => {
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error);
+                KinetoStatus::InvalidArgument
+            }
         }
-        Err(error) => {
-            handle.set_error(error);
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Copy the active state id for a state machine into `out_buffer`.
@@ -812,16 +859,19 @@ pub unsafe extern "C" fn kineto_get_active_state(
     out_buffer: *mut c_char,
     out_len: usize,
 ) -> usize {
-    let Some(handle) = (unsafe { player.as_ref() }) else {
-        return 0;
-    };
-    let Ok(state_machine_id) = (unsafe { c_string_from_ptr(state_machine_id) }) else {
-        return 0;
-    };
-    let Some(active_state) = handle.player.active_state(&state_machine_id) else {
-        return 0;
-    };
-    copy_string_to_buffer(active_state, out_buffer, out_len)
+    guard(|| {
+        let Some(handle) = (unsafe { player.as_ref() }) else {
+            return 0;
+        };
+        let Ok(state_machine_id) = (unsafe { c_string_from_ptr(state_machine_id) }) else {
+            return 0;
+        };
+        let Some(active_state) = handle.player.active_state(&state_machine_id) else {
+            return 0;
+        };
+        copy_string_to_buffer(active_state, out_buffer, out_len)
+    })
+    .unwrap_or(0)
 }
 
 /// Copy the active transition id for a state machine into `out_buffer`.
@@ -842,16 +892,19 @@ pub unsafe extern "C" fn kineto_get_active_transition(
     out_buffer: *mut c_char,
     out_len: usize,
 ) -> usize {
-    let Some(handle) = (unsafe { player.as_ref() }) else {
-        return 0;
-    };
-    let Ok(state_machine_id) = (unsafe { c_string_from_ptr(state_machine_id) }) else {
-        return 0;
-    };
-    let Some(active_transition) = handle.player.active_transition(&state_machine_id) else {
-        return 0;
-    };
-    copy_string_to_buffer(active_transition, out_buffer, out_len)
+    guard(|| {
+        let Some(handle) = (unsafe { player.as_ref() }) else {
+            return 0;
+        };
+        let Ok(state_machine_id) = (unsafe { c_string_from_ptr(state_machine_id) }) else {
+            return 0;
+        };
+        let Some(active_transition) = handle.player.active_transition(&state_machine_id) else {
+            return 0;
+        };
+        copy_string_to_buffer(active_transition, out_buffer, out_len)
+    })
+    .unwrap_or(0)
 }
 
 /// Return transition progress in `[0, 1]` for a state machine.
@@ -869,29 +922,35 @@ pub unsafe extern "C" fn kineto_get_transition_progress(
     state_machine_id: *const c_char,
     out_status: *mut KinetoStatus,
 ) -> f64 {
-    let Some(handle) = (unsafe { player.as_ref() }) else {
-        set_status(out_status, KinetoStatus::NullPointer);
-        return 0.0;
-    };
-    let Ok(state_machine_id) = (unsafe { c_string_from_ptr(state_machine_id) }) else {
+    guard(|| {
+        let Some(handle) = (unsafe { player.as_ref() }) else {
+            set_status(out_status, KinetoStatus::NullPointer);
+            return 0.0;
+        };
+        let Ok(state_machine_id) = (unsafe { c_string_from_ptr(state_machine_id) }) else {
+            set_status(out_status, KinetoStatus::InvalidArgument);
+            return 0.0;
+        };
+        if handle
+            .player
+            .active_state(&state_machine_id)
+            .or_else(|| handle.player.active_transition(&state_machine_id))
+            .is_none()
+        {
+            set_status(out_status, KinetoStatus::InvalidArgument);
+            return 0.0;
+        }
+        let progress = handle
+            .player
+            .transition_progress(&state_machine_id)
+            .unwrap_or(0.0);
+        set_status(out_status, KinetoStatus::Ok);
+        progress
+    })
+    .unwrap_or_else(|_| {
         set_status(out_status, KinetoStatus::InvalidArgument);
-        return 0.0;
-    };
-    if handle
-        .player
-        .active_state(&state_machine_id)
-        .or_else(|| handle.player.active_transition(&state_machine_id))
-        .is_none()
-    {
-        set_status(out_status, KinetoStatus::InvalidArgument);
-        return 0.0;
-    }
-    let progress = handle
-        .player
-        .transition_progress(&state_machine_id)
-        .unwrap_or(0.0);
-    set_status(out_status, KinetoStatus::Ok);
-    progress
+        0.0
+    })
 }
 
 /// Hit-test a document-space point and copy the topmost node id.
@@ -911,13 +970,16 @@ pub unsafe extern "C" fn kineto_hit_test_document_point(
     out_buffer: *mut c_char,
     out_len: usize,
 ) -> usize {
-    let Some(handle) = (unsafe { player.as_ref() }) else {
-        return 0;
-    };
-    match handle.player.hit_test_document_point(x, y) {
-        Ok(Some(target)) => copy_string_to_buffer(&target.node_id, out_buffer, out_len),
-        Ok(None) | Err(_) => 0,
-    }
+    guard(|| {
+        let Some(handle) = (unsafe { player.as_ref() }) else {
+            return 0;
+        };
+        match handle.player.hit_test_document_point(x, y) {
+            Ok(Some(target)) => copy_string_to_buffer(&target.node_id, out_buffer, out_len),
+            Ok(None) | Err(_) => 0,
+        }
+    })
+    .unwrap_or(0)
 }
 
 /// Return the last error message owned by `player`.
@@ -960,18 +1022,16 @@ pub unsafe extern "C" fn kineto_take_fired_audio_events(
     player: *mut KinetoPlayerHandle,
     count: *mut u32,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return NULL_PLAYER_ERROR
-            .get_or_init(|| make_c_string("null player"))
-            .as_ptr();
-    };
-
-    let fired = handle.player.take_fired_audio_events();
     if !count.is_null() {
-        unsafe { *count = fired.len() as u32 };
+        unsafe { *count = 0 };
     }
-    handle.fired_audio = make_c_string(fired.join("\n"));
-    handle.fired_audio.as_ptr()
+    player_text(player, |handle| &mut handle.fired_audio, |handle| {
+        let fired = handle.player.take_fired_audio_events();
+        if !count.is_null() {
+            unsafe { *count = fired.len() as u32 };
+        }
+        fired.join("\n")
+    })
 }
 
 /// The document's sounds, as newline-joined `id\tname\tsource_name` records.
@@ -989,27 +1049,21 @@ pub unsafe extern "C" fn kineto_take_fired_audio_events(
 pub unsafe extern "C" fn kineto_audio_events(
     player: *mut KinetoPlayerHandle,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return NULL_PLAYER_ERROR
-            .get_or_init(|| make_c_string("null player"))
-            .as_ptr();
-    };
-
-    let records = match handle.player.audio_events() {
-        Ok(events) => events
-            .into_iter()
-            .map(|(id, name, source)| {
-                format!("{id}\t{name}\t{}", source.unwrap_or_default())
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => {
-            handle.set_error(error.to_string());
-            String::new()
+    player_text(player, |handle| &mut handle.audio_events, |handle| {
+        match handle.player.audio_events() {
+            Ok(events) => events
+                .into_iter()
+                .map(|(id, name, source)| {
+                    format!("{id}\t{name}\t{}", source.unwrap_or_default())
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(error) => {
+                handle.set_error(error.to_string());
+                String::new()
+            }
         }
-    };
-    handle.audio_events = make_c_string(records);
-    handle.audio_events.as_ptr()
+    })
 }
 
 /// The document's state machines, as newline-joined `id\tname` records.
@@ -1025,25 +1079,19 @@ pub unsafe extern "C" fn kineto_audio_events(
 pub unsafe extern "C" fn kineto_state_machines(
     player: *mut KinetoPlayerHandle,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return NULL_PLAYER_ERROR
-            .get_or_init(|| make_c_string("null player"))
-            .as_ptr();
-    };
-
-    let records = match handle.player.state_machines() {
-        Ok(machines) => machines
-            .into_iter()
-            .map(|(id, name)| format!("{id}\t{name}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => {
-            handle.set_error(error.to_string());
-            String::new()
+    player_text(player, |handle| &mut handle.state_machines, |handle| {
+        match handle.player.state_machines() {
+            Ok(machines) => machines
+                .into_iter()
+                .map(|(id, name)| format!("{id}\t{name}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(error) => {
+                handle.set_error(error.to_string());
+                String::new()
+            }
         }
-    };
-    handle.state_machines = make_c_string(records);
-    handle.state_machines.as_ptr()
+    })
 }
 
 /// One machine's inputs, as newline-joined
@@ -1061,35 +1109,29 @@ pub unsafe extern "C" fn kineto_machine_inputs(
     player: *mut KinetoPlayerHandle,
     machine_id: *const c_char,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return NULL_PLAYER_ERROR
-            .get_or_init(|| make_c_string("null player"))
-            .as_ptr();
-    };
-    let Ok(machine_id) = (unsafe { c_string_from_ptr(machine_id) }) else {
-        handle.set_error("machine_id is not valid UTF-8");
-        handle.machine_inputs = make_empty_c_string();
-        return handle.machine_inputs.as_ptr();
-    };
+    player_text(player, |handle| &mut handle.machine_inputs, |handle| {
+        let Ok(machine_id) = (unsafe { c_string_from_ptr(machine_id) }) else {
+            handle.set_error("machine_id is not valid UTF-8");
+            return String::new();
+        };
 
-    let records = match handle.player.machine_inputs(&machine_id) {
-        Ok(inputs) => inputs
-            .into_iter()
-            .map(|(id, name, kind, default_bool, default_number)| {
-                format!(
-                    "{id}\t{name}\t{kind}\t{}\t{default_number}",
-                    u8::from(default_bool)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => {
-            handle.set_error(error.to_string());
-            String::new()
+        match handle.player.machine_inputs(&machine_id) {
+            Ok(inputs) => inputs
+                .into_iter()
+                .map(|(id, name, kind, default_bool, default_number)| {
+                    format!(
+                        "{id}\t{name}\t{kind}\t{}\t{default_number}",
+                        u8::from(default_bool)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(error) => {
+                handle.set_error(error.to_string());
+                String::new()
+            }
         }
-    };
-    handle.machine_inputs = make_c_string(records);
-    handle.machine_inputs.as_ptr()
+    })
 }
 
 /// The document's animation clips, as newline-joined `id\tname\tduration`
@@ -1102,25 +1144,19 @@ pub unsafe extern "C" fn kineto_machine_inputs(
 pub unsafe extern "C" fn kineto_animations(
     player: *mut KinetoPlayerHandle,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return NULL_PLAYER_ERROR
-            .get_or_init(|| make_c_string("null player"))
-            .as_ptr();
-    };
-
-    let records = match handle.player.animations() {
-        Ok(clips) => clips
-            .into_iter()
-            .map(|(id, name, duration)| format!("{id}\t{name}\t{duration}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => {
-            handle.set_error(error.to_string());
-            String::new()
+    player_text(player, |handle| &mut handle.animations, |handle| {
+        match handle.player.animations() {
+            Ok(clips) => clips
+                .into_iter()
+                .map(|(id, name, duration)| format!("{id}\t{name}\t{duration}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(error) => {
+                handle.set_error(error.to_string());
+                String::new()
+            }
         }
-    };
-    handle.animations = make_c_string(records);
-    handle.animations.as_ptr()
+    })
 }
 
 /// The timeline audio that should be sounding right now, as newline-joined
@@ -1142,27 +1178,21 @@ pub unsafe extern "C" fn kineto_animations(
 pub unsafe extern "C" fn kineto_active_audio_clips(
     player: *mut KinetoPlayerHandle,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return NULL_PLAYER_ERROR
-            .get_or_init(|| make_c_string("null player"))
-            .as_ptr();
-    };
-
-    let records = match handle.player.active_audio_clips() {
-        Ok(clips) => clips
-            .into_iter()
-            .map(|(track_id, asset_id, name, position, volume)| {
-                format!("{track_id}\t{asset_id}\t{name}\t{position}\t{volume}")
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => {
-            handle.set_error(error.to_string());
-            String::new()
+    player_text(player, |handle| &mut handle.active_audio, |handle| {
+        match handle.player.active_audio_clips() {
+            Ok(clips) => clips
+                .into_iter()
+                .map(|(track_id, asset_id, name, position, volume)| {
+                    format!("{track_id}\t{asset_id}\t{name}\t{position}\t{volume}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(error) => {
+                handle.set_error(error.to_string());
+                String::new()
+            }
         }
-    };
-    handle.active_audio = make_c_string(records);
-    handle.active_audio.as_ptr()
+    })
 }
 
 /// Start playback of the active animation clip (issue #111).
@@ -1175,19 +1205,18 @@ pub unsafe extern "C" fn kineto_active_audio_clips(
 /// `player` must be a pointer returned by `kineto_load`.
 #[no_mangle]
 pub unsafe extern "C" fn kineto_play(player: *mut KinetoPlayerHandle) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    match handle.player.play() {
-        Ok(_) => {
-            handle.set_error("");
-            KinetoStatus::Ok
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        match handle.player.play() {
+            Ok(_) => {
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error.to_string());
+                KinetoStatus::InvalidArgument
+            }
         }
-        Err(error) => {
-            handle.set_error(error.to_string());
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Pause playback, leaving the playhead where it is.
@@ -1197,12 +1226,11 @@ pub unsafe extern "C" fn kineto_play(player: *mut KinetoPlayerHandle) -> KinetoS
 /// `player` must be a pointer returned by `kineto_load`.
 #[no_mangle]
 pub unsafe extern "C" fn kineto_pause(player: *mut KinetoPlayerHandle) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    handle.player.pause();
-    handle.set_error("");
-    KinetoStatus::Ok
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        handle.player.pause();
+        handle.set_error("");
+        KinetoStatus::Ok
+    })
 }
 
 /// Make `animation_id` the active clip, rewinding to its start.
@@ -1216,37 +1244,36 @@ pub unsafe extern "C" fn kineto_select_animation(
     player: *mut KinetoPlayerHandle,
     animation_id: *const c_char,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    let animation_id = match unsafe { c_string_from_ptr(animation_id) } {
-        Ok(id) => id,
-        Err(status) => {
-            handle.set_error("animation_id is not valid UTF-8");
-            return status;
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        let animation_id = match unsafe { c_string_from_ptr(animation_id) } {
+            Ok(id) => id,
+            Err(status) => {
+                handle.set_error("animation_id is not valid UTF-8");
+                return status;
+            }
+        };
+        // The player ignores an id it does not know. A host passing one has a bug
+        // the status has to carry: reporting Ok here leaves it playing the old clip.
+        let known = handle
+            .player
+            .animations()
+            .map(|clips| clips.iter().any(|(id, _, _)| *id == animation_id))
+            .unwrap_or(false);
+        if !known {
+            handle.set_error(format!("Unknown animation id \"{animation_id}\""));
+            return KinetoStatus::InvalidArgument;
         }
-    };
-    // The player ignores an id it does not know. A host passing one has a bug
-    // the status has to carry: reporting Ok here leaves it playing the old clip.
-    let known = handle
-        .player
-        .animations()
-        .map(|clips| clips.iter().any(|(id, _, _)| *id == animation_id))
-        .unwrap_or(false);
-    if !known {
-        handle.set_error(format!("Unknown animation id \"{animation_id}\""));
-        return KinetoStatus::InvalidArgument;
-    }
-    match handle.player.select_animation(&animation_id) {
-        Ok(()) => {
-            handle.set_error("");
-            KinetoStatus::Ok
+        match handle.player.select_animation(&animation_id) {
+            Ok(()) => {
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error.to_string());
+                KinetoStatus::InvalidArgument
+            }
         }
-        Err(error) => {
-            handle.set_error(error.to_string());
-            KinetoStatus::InvalidArgument
-        }
-    }
+    })
 }
 
 /// Every audio file the document refers to, as newline-joined
@@ -1266,25 +1293,19 @@ pub unsafe extern "C" fn kineto_select_animation(
 pub unsafe extern "C" fn kineto_audio_assets(
     player: *mut KinetoPlayerHandle,
 ) -> *const c_char {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return NULL_PLAYER_ERROR
-            .get_or_init(|| make_c_string("null player"))
-            .as_ptr();
-    };
-
-    let records = match handle.player.audio_assets() {
-        Ok(assets) => assets
-            .into_iter()
-            .map(|(id, name, duration)| format!("{id}\t{name}\t{duration}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => {
-            handle.set_error(error.to_string());
-            String::new()
+    player_text(player, |handle| &mut handle.audio_assets, |handle| {
+        match handle.player.audio_assets() {
+            Ok(assets) => assets
+                .into_iter()
+                .map(|(id, name, duration)| format!("{id}\t{name}\t{duration}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(error) => {
+                handle.set_error(error.to_string());
+                String::new()
+            }
         }
-    };
-    handle.audio_assets = make_c_string(records);
-    handle.audio_assets.as_ptr()
+    })
 }
 
 /// One evaluated scalar of the current frame, e.g. `target-hand` /
@@ -1305,30 +1326,29 @@ pub unsafe extern "C" fn kineto_override_scalar(
     key: *const c_char,
     out_value: *mut f64,
 ) -> KinetoStatus {
-    let Some(handle) = (unsafe { player.as_mut() }) else {
-        return KinetoStatus::NullPointer;
-    };
-    if out_value.is_null() {
-        return KinetoStatus::NullPointer;
-    }
-    let (node_id, key) = match (unsafe { c_string_from_ptr(node_id) }, unsafe {
-        c_string_from_ptr(key)
-    }) {
-        (Ok(node_id), Ok(key)) => (node_id, key),
-        (Err(status), _) | (_, Err(status)) => return status,
-    };
-    let value = handle
-        .player
-        .current_frame()
-        .ok()
-        .and_then(|frame| frame.node_overrides.get(node_id.as_str())?.scalar(&key));
-    match value {
-        Some(value) => {
-            unsafe { *out_value = value };
-            KinetoStatus::Ok
+    player_call(player, KinetoStatus::InvalidArgument, |handle| {
+        if out_value.is_null() {
+            return KinetoStatus::NullPointer;
         }
-        None => KinetoStatus::InvalidArgument,
-    }
+        let (node_id, key) = match (unsafe { c_string_from_ptr(node_id) }, unsafe {
+            c_string_from_ptr(key)
+        }) {
+            (Ok(node_id), Ok(key)) => (node_id, key),
+            (Err(status), _) | (_, Err(status)) => return status,
+        };
+        let value = handle
+            .player
+            .current_frame()
+            .ok()
+            .and_then(|frame| frame.node_overrides.get(node_id.as_str())?.scalar(&key));
+        match value {
+            Some(value) => {
+                unsafe { *out_value = value };
+                KinetoStatus::Ok
+            }
+            None => KinetoStatus::InvalidArgument,
+        }
+    })
 }
 
 /// Add an owner to a player. Each call needs its own `kineto_destroy`.
@@ -1415,4 +1435,44 @@ fn make_empty_c_string() -> CString {
 fn make_c_string(message: impl Into<String>) -> CString {
     let message = message.into().replace('\0', " ");
     CString::new(message).expect("interior null bytes replaced")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &[u8] = include_bytes!("../../tests/fixtures/sample.kvk");
+
+    fn message(player: *const KinetoPlayerHandle) -> String {
+        unsafe { CStr::from_ptr(kineto_last_error_message(player)) }
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_panic_becomes_a_status_and_stops_the_player() {
+        let player = unsafe { kineto_load(SAMPLE.as_ptr(), SAMPLE.len(), ptr::null_mut()) };
+        assert_eq!(unsafe { kineto_advance(player, 0.1) }, KinetoStatus::Ok);
+
+        let status = player_call(player, KinetoStatus::AdvanceFailed, |_| panic!("boom"));
+        assert_eq!(status, KinetoStatus::AdvanceFailed);
+        assert!(message(player).contains("boom"));
+
+        // Half-written state is not played on, and the reason stays readable.
+        assert_eq!(unsafe { kineto_advance(player, 0.1) }, KinetoStatus::AdvanceFailed);
+        let clips = unsafe { CStr::from_ptr(kineto_animations(player)) };
+        assert!(clips.is_empty());
+        assert!(message(player).contains("boom"));
+        unsafe { kineto_destroy(player) };
+    }
+
+    #[test]
+    fn a_panic_while_answering_in_text_gives_empty_text() {
+        let player = unsafe { kineto_load(SAMPLE.as_ptr(), SAMPLE.len(), ptr::null_mut()) };
+        let text = player_text(player, |handle| &mut handle.animations, |_| panic!("boom"));
+        assert!(unsafe { CStr::from_ptr(text) }.is_empty());
+        assert!(message(player).contains("boom"));
+        unsafe { kineto_destroy(player) };
+    }
 }

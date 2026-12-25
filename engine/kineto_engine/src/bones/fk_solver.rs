@@ -65,40 +65,50 @@ pub fn solve_fk(bones: &[RuntimeBone]) -> HashMap<String, Matrix4> {
         bones.iter().map(|bone| (bone.id.as_str(), bone)).collect();
     let mut result = HashMap::new();
 
+    // Up from each bone to the first solved ancestor, then back down: a loop
+    // rather than recursion, because a file decides how long a chain is.
+    let mut chain: Vec<&RuntimeBone> = Vec::new();
     for bone in bones {
-        world_of(&bone.id, &by_id, &mut result);
+        chain.clear();
+        let mut world = identity();
+        let mut current = by_id.get(bone.id.as_str()).copied();
+        while let Some(bone) = current {
+            if let Some(solved) = result.get(&bone.id) {
+                world = *solved;
+                break;
+            }
+            // A chain longer than the rig is a cycle; it is cut here.
+            if chain.len() >= bones.len() {
+                break;
+            }
+            chain.push(bone);
+            current = bone
+                .parent_id
+                .as_deref()
+                .and_then(|parent_id| by_id.get(parent_id))
+                .copied();
+        }
+        for bone in chain.iter().rev() {
+            world = multiply(world, local_matrix(bone));
+            result.insert(bone.id.clone(), world);
+        }
     }
 
     result
 }
 
-fn world_of(
-    id: &str,
-    by_id: &HashMap<&str, &RuntimeBone>,
-    result: &mut HashMap<String, Matrix4>,
-) -> Matrix4 {
-    if let Some(matrix) = result.get(id) {
-        return *matrix;
-    }
+/// `value` held between `min` and `max`. Unlike `f64::clamp` this does not
+/// panic on bounds that are reversed or not a number.
+pub(crate) fn hold(value: f64, min: f64, max: f64) -> f64 {
+    value.min(max).max(min)
+}
 
-    let Some(bone) = by_id.get(id) else {
-        return identity();
-    };
-
-    let parent_matrix = bone
-        .parent_id
-        .as_deref()
-        .filter(|parent_id| by_id.contains_key(parent_id))
-        .map(|parent_id| world_of(parent_id, by_id, result))
-        .unwrap_or_else(identity);
-
-    let clamped = bone
-        .local_rotation
-        .clamp(bone.min_rotation, bone.max_rotation);
+fn local_matrix(bone: &RuntimeBone) -> Matrix4 {
+    let clamped = hold(bone.local_rotation, bone.min_rotation, bone.max_rotation);
     let cos_r = clamped.cos();
     let sin_r = clamped.sin();
 
-    let local = [
+    [
         cos_r,
         sin_r,
         0.0,
@@ -115,11 +125,7 @@ fn world_of(
         bone.local_position.y,
         0.0,
         1.0,
-    ];
-
-    let world = multiply(parent_matrix, local);
-    result.insert(id.to_owned(), world);
-    world
+    ]
 }
 
 pub fn bone_world_tip(bone: &RuntimeBone, world_matrix: Matrix4) -> Point2 {
