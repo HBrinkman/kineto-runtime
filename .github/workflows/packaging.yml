@@ -2,7 +2,7 @@ name: packaging
 
 # Builds the distributable Swift and Flutter packages, validates them, builds
 # clean consumer apps and the example apps against them, and runs the Swift
-# unit tests on the runner's iOS simulator. Never publishes, uploads a release,
+# unit tests on an iOS simulator. Never publishes, uploads a release,
 # signs, or deploys to a device. The staged packages are kept as workflow
 # artifacts for review only.
 
@@ -19,6 +19,10 @@ on:
         description: "Rebuild the XCFramework in an empty target dir and require identical bytes"
         type: boolean
         default: false
+      hosted:
+        description: "Run on a clean GitHub-hosted image instead of the maintainer's Mac"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,11 +34,20 @@ concurrency:
 jobs:
   packaging:
     name: packaging
-    # Xcode 26.6 is the image default; local verification used Xcode 27.1.
-    runs-on: macos-26
+    # Code already in this repository builds on the maintainer's Mac (Xcode 27.1).
+    # Pull requests from forks and `hosted` runs use a clean GitHub image (Xcode
+    # 26.6 by default). This line only routes jobs: the Mac itself refuses fork
+    # code in a runner hook, because a fork can edit this file.
+    runs-on: >-
+      ${{ (inputs.hosted ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name != github.repository))
+          && 'macos-26' || 'kineto-runtime-build' }}
     timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: never
+      # Selects the toolchain for this job only; the machine's default stays as it is.
+      RUSTUP_TOOLCHAIN: "1.95.0"
       FLATC_VERSION: "25.12.19"
       # GitHub's sha256 digest for Mac.flatc.binary.zip in the google/flatbuffers v25.12.19 release.
       FLATC_SHA256: "9340a5f9900b95e34ccadcb06bceec91180cc8b83098d5e966ed6d8d590cbba2"
@@ -45,10 +58,10 @@ jobs:
           persist-credentials: false
 
       - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, 2026-10-16
-        with:
-          toolchain: "1.95.0"
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-linux-android,x86_64-linux-android
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-linux-android,x86_64-linux-android
+          rustc --version
 
       - name: flatc (pinned, checksum verified)
         run: |
@@ -67,9 +80,15 @@ jobs:
           channel: stable
           flutter-version: "3.47.2"
 
-      - name: Java 17 and NDK (preinstalled on the image)
+      - name: Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android NDK (preinstalled on the runner)
         run: |
-          echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
+          test -d "$ANDROID_NDK_LATEST_HOME"
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
 
       - name: Prerequisites
@@ -87,29 +106,31 @@ jobs:
       - name: Swift consumer (detached prebuilt XCFramework)
         run: tool/test_swift_consumer.sh --prebuilt-only build/dist/swift/stage
 
-      - name: Swift unit tests (XCTest on the runner's iOS simulator)
+      - name: Swift unit tests (XCTest on an iOS simulator)
         run: |
           set -euo pipefail
-          # First available iPhone simulator on this image; the simulator runs
-          # logic, touch and lifecycle tests but cannot draw with Metal/vello.
-          udid="$(xcrun simctl list devices available -j | python3 -I -c '
+          # A simulator of its own, so no existing simulator on the machine is
+          # touched. It runs logic, touch and lifecycle tests but cannot draw
+          # with Metal/vello.
+          runtime="$(xcrun simctl list runtimes available -j | python3 -I -c '
           import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          ios = sorted((r, d["name"], d["udid"]) for r, ds in devices.items() if "iOS" in r for d in ds if d["name"].startswith("iPhone"))
-          print(ios[-1][2])')"
-          xcodebuild test -scheme KinetoRuntime-Package \
+          ios = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS"]
+          print(max(ios, key=lambda r: [int(n) for n in r["version"].split(".")])["identifier"])')"
+          udid="$(xcrun simctl create kineto-runtime-ci com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")"
+          trap 'xcrun simctl delete "$udid"' EXIT
+          xcodebuild test -scheme KinetoRuntime-Package -derivedDataPath "$RUNNER_TEMP/derived-data" \
             -destination "platform=iOS Simulator,id=$udid" CODE_SIGNING_ALLOWED=NO
 
       - name: Swift package builds for device
         run: |
-          xcodebuild -quiet build-for-testing -scheme KinetoRuntime-Package \
+          xcodebuild -quiet build-for-testing -scheme KinetoRuntime-Package -derivedDataPath "$RUNNER_TEMP/derived-data" \
             -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO
 
       - name: iOS example app (device + simulator build)
         working-directory: examples/ios-swiftui
         run: |
           for dest in "generic/platform=iOS" "generic/platform=iOS Simulator"; do
-            xcodebuild -quiet build -project KinetoExample.xcodeproj -scheme KinetoExample \
+            xcodebuild -quiet build -project KinetoExample.xcodeproj -scheme KinetoExample -derivedDataPath "$RUNNER_TEMP/derived-data-example" \
               -destination "$dest" CODE_SIGNING_ALLOWED=NO
           done
 

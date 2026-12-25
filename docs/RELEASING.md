@@ -151,8 +151,12 @@ signing, then `tool/check_runtime_symbols.sh` on `Runner`), and `ios-sim`
 - **Apple:** none for packaging. Static libraries are not code-signed; apps
   sign them with their own identity. Device testing needs a development team.
 - **Android:** none for packaging (no Maven publication here).
-- **CI:** `.github/workflows/packaging.yml` runs on the `macos-26` GitHub-hosted
-  image (Xcode 26.6 by default). It has not run yet: nothing has been pushed.
+- **CI:** `.github/workflows/packaging.yml` builds code from this repository
+  on the maintainer's Mac, through a self-hosted runner with the label
+  `kineto-runtime-build`. Pull requests from forks never run there: they use the
+  `macos-26` GitHub-hosted image (Xcode 26.6 by default). To run on that clean
+  image yourself, or while the Mac is off, dispatch the workflow with `hosted` on.
+  Do that before a release.
 
 
 ## Distribution evidence checklist
