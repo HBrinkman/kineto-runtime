@@ -82,7 +82,11 @@ final class KinetoContractTests: XCTestCase {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
         window.rootViewController = controller
         window.makeKeyAndVisible()
-        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        #if targetEnvironment(simulator)
+        runMainLoop { controller.lastError != nil }
+        #endif
+        // Long enough for a second report, if there were one.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
 
         #if targetEnvironment(simulator)
         // The simulator cannot run the renderer.
