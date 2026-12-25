@@ -21,7 +21,7 @@ const MAX_GROUP_DEPTH: usize = 64;
 const MAX_CHILD_ENTRIES_PER_NODE: usize = 4;
 /// Draws one frame may take once every mask is drawn as artwork and as a mask.
 const MAX_DRAWS: u64 = 200_000;
-/// Bytes of decoded pixels in one image, and in all image nodes together.
+/// Bytes of decoded pixels in one image, and in all of them together.
 const MAX_IMAGE_BYTES: u64 = 256 << 20;
 const MAX_IMAGES_BYTES: u64 = 1 << 30;
 const MAX_IMAGE_SIDE: u32 = 16_384;
@@ -218,6 +218,8 @@ fn group_cost<'a>(
 
 fn images(document: &Document<'_>) -> Result<(), String> {
     let mut total = 0u64;
+    // An image several nodes show is decoded once.
+    let mut seen: HashSet<&[u8]> = HashSet::new();
     for node in document.nodes().unwrap_or_default() {
         let Some(image) = node.component_as_image() else {
             continue;
@@ -233,7 +235,9 @@ fn images(document: &Document<'_>) -> Result<(), String> {
                 node.id()
             ));
         }
-        total += bytes;
+        if image.png_data().is_some_and(|png| seen.insert(png.bytes())) {
+            total += bytes;
+        }
         if total > MAX_IMAGES_BYTES {
             return Err("its images are too large together".to_owned());
         }

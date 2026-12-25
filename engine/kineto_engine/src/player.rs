@@ -1,9 +1,11 @@
+use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 
 use crate::animation::blend::{blend_ordered, mix_samples, LayerSample};
 use crate::animation::rest_values::rest_values_for;
 use crate::animation::{evaluate_animation, static_property_key, NodeOverrides, PropertyValue};
 use crate::bindings::apply_bindings;
+use crate::render::assets::AssetCache;
 use crate::bones::fk_solver::hold;
 use crate::bones::ik_evaluator::evaluate_skeletal_from_fk;
 use crate::bones::{
@@ -107,6 +109,8 @@ impl MachineRuntimeState {
 pub struct KinetoPlayer {
     /// Verified by `load` and never written to again; `document` relies on it.
     bytes: Vec<u8>,
+    /// The images and fonts in `bytes`, opened when first drawn.
+    assets: Arc<AssetCache>,
     active_animation_id: Option<String>,
     /// Where each pointer-following target is being asked to go, and how fast
     /// it is currently travelling. Empty until a pointer event names one.
@@ -149,6 +153,7 @@ impl KinetoPlayer {
 
         Ok(Self {
             bytes,
+            assets: Arc::default(),
             fired_audio_event_ids: Vec::new(),
             hovered: Vec::new(),
             active_animation_id: None,
@@ -462,7 +467,7 @@ impl KinetoPlayer {
             return Ok(Vec::new());
         }
         let frame = self.evaluate_frame()?;
-        let scene = crate::render::build_hit_scene(document, &frame);
+        let scene = crate::render::build_hit_scene(document, &frame, &self.assets);
         Ok(scene
             .commands
             .iter()
@@ -912,7 +917,7 @@ impl KinetoPlayer {
         // #74, #214). Every node kind the renderer draws can be hit, not only
         // rectangles and ellipses.
         let frame = self.evaluate_frame()?;
-        let scene = crate::render::build_hit_scene(document, &frame);
+        let scene = crate::render::build_hit_scene(document, &frame, &self.assets);
         Ok(scene
             .commands
             .iter()
@@ -926,6 +931,16 @@ impl KinetoPlayer {
 
     pub fn current_frame(&self) -> Result<EvaluatedFrame, format::InvalidFlatbuffer> {
         self.evaluate_frame()
+    }
+
+    /// What `frame` looks like, for a renderer. Images and fonts are opened the
+    /// first time they are drawn and kept.
+    pub fn render_scene(
+        &self,
+        frame: &EvaluatedFrame,
+    ) -> Result<crate::render::RenderScene, format::InvalidFlatbuffer> {
+        let document = self.document()?;
+        Ok(crate::render::build_render_scene_with(document, frame, &self.assets))
     }
 
     pub fn document(&self) -> Result<format::Document<'_>, format::InvalidFlatbuffer> {

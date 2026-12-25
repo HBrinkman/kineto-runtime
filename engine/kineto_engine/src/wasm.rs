@@ -3,7 +3,7 @@ use wasm_bindgen::JsCast;
 
 use crate::hierarchy::{multiply, Affine};
 use crate::player::KinetoPlayer;
-use crate::render::{build_render_scene, fit_transform, RenderCommand, RenderScene, RenderShape};
+use crate::render::{fit_transform, RenderCommand, RenderScene, RenderShape};
 
 mod canvas;
 
@@ -278,15 +278,10 @@ impl KinetoWasmPlayer {
         surface_width: f64,
         surface_height: f64,
     ) -> Result<Vec<f64>, JsValue> {
-        let frame = self.player.current_frame().map_err(js_error)?;
-        let document = self.player.document().map_err(js_error)?;
-        let scene = build_render_scene(document, &frame);
-        let base = surface_transform(&scene, surface_width, surface_height);
-        let (dx, dy) = match crate::hierarchy::invert(base) {
-            Some(inverse) => crate::hierarchy::apply_point(inverse, x, y),
-            None => (x, y),
-        };
-        Ok(vec![dx, dy])
+        self.player
+            .document_point(surface_width, surface_height, x, y)
+            .map(|(x, y)| vec![x, y])
+            .map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = hitTestDocumentPoint)]
@@ -318,8 +313,7 @@ impl KinetoWasmPlayer {
         canvas: &web_sys::HtmlCanvasElement,
     ) -> Result<(), JsValue> {
         let frame = self.player.current_frame().map_err(js_error)?;
-        let document = self.player.document().map_err(js_error)?;
-        let scene = build_render_scene(document, &frame);
+        let scene = self.player.render_scene(&frame).map_err(js_error)?;
         render_scene_to_canvas(canvas, &scene, &mut self.canvas_cache).map_err(|error| {
             self.last_error = error;
             JsValue::from_str(&self.last_error)

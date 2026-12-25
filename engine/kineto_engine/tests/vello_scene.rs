@@ -1368,6 +1368,7 @@ fn decodes_an_image_node_into_premultiplied_pixels() {
             rgba,
             pixel_width,
             pixel_height,
+            ..
         } => {
             assert_close(*width, 64.0, 1e-9);
             assert_close(*height, 32.0, 1e-9);
@@ -1376,10 +1377,33 @@ fn decodes_an_image_node_into_premultiplied_pixels() {
             // alpha 128, so its blue channel premultiplies to 255*128/255 =
             // 128; straight alpha would leave 255 there and fringe every soft
             // edge.
-            assert_eq!(rgba.as_slice(), &[255, 0, 0, 255, 0, 0, 128, 128]);
+            assert_eq!(rgba[..], [255, 0, 0, 255, 0, 0, 128, 128]);
         }
         other => panic!("expected an image, got {other:?}"),
     }
+}
+
+/// Every frame decoded every PNG and copied every font again.
+#[test]
+fn a_player_opens_an_image_and_a_font_once() {
+    let first_bytes = |bytes: Vec<u8>| {
+        let mut player = KinetoPlayer::load(bytes).expect("player should load");
+        let mut frame = player.play().expect("frame should evaluate");
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let scene = player.render_scene(&frame).expect("scene");
+            seen.insert(match &scene.commands[0].shape {
+                RenderShape::Image { rgba, .. } => rgba.as_ptr(),
+                RenderShape::Text { font_data, .. } => font_data.as_ptr(),
+                other => panic!("unexpected {other:?}"),
+            });
+            frame = player.advance(0.1).expect("advance");
+        }
+        seen.len()
+    };
+    assert_eq!(first_bytes(build_image_doc(TINY_PNG)), 1);
+    let font = inter_regular();
+    assert_eq!(first_bytes(build_text_doc(&font, "AV", 20.0, TextAlign::Left)), 1);
 }
 
 /// A broken asset should read as missing artwork, not as a blank rectangle

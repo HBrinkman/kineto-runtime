@@ -54,6 +54,7 @@ Pod::Spec.new do |s|
     kineto_get_active_state
     kineto_get_active_transition
     kineto_get_transition_progress
+    kineto_gpu_prepare
     kineto_hit_test_document_point
     kineto_last_error_message
     kineto_load

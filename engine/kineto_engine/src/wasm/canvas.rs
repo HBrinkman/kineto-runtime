@@ -381,6 +381,7 @@ impl Renderer<'_> {
                 rgba,
                 pixel_width,
                 pixel_height,
+                ..
             } => {
                 if let Some(image) =
                     self.image_canvas(&command.node_id, rgba, *pixel_width, *pixel_height)
