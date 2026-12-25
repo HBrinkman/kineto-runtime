@@ -1,36 +1,16 @@
 import 'package:flutter/widgets.dart';
 
-import 'kineto_player_stub.dart';
-import 'kineto_sounds.dart';
+import 'native_view.dart';
 
-const String kinetoRuntimeViewType = 'kineto/runtime_player';
+State<KinetoPlayerView> createKinetoPlayerViewState() =>
+    _KinetoPlayerViewState();
 
-final class KinetoPlayerView extends StatelessWidget {
-  const KinetoPlayerView({
-    super.key,
-    required this.player,
-    this.autoplay = true,
-    this.onPointerEvent,
-    this.sounds,
-  });
-
-  final KinetoPlayer player;
-  final bool autoplay;
-
-  /// Not delivered on this platform yet.
-  final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
-
-  /// Not played on this platform yet.
-  final KinetoSounds? sounds;
-
+final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
   @override
-  Widget build(BuildContext context) {
-    final _ = (player, autoplay);
-    return const Center(
-      child: Text(
-        'Kineto runtime playback is not implemented for this platform yet.',
-        textAlign: TextAlign.center,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const Center(
+        child: Text(
+          'Kineto does not run on this platform.',
+          textAlign: TextAlign.center,
+        ),
+      );
 }

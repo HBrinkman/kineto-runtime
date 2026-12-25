@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createReadStream, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import { extname, join, resolve } from "node:path";
+
+import { launchChromium } from "./chromium.mjs";
 
 const root = resolve(new URL("../..", import.meta.url).pathname);
 const webRoot = resolve(root, "packages/kineto_runtime/example/build/web");
 const port = Number(process.env.KINETO_WEB_SMOKE_PORT || 9087);
-const { chromium } = await importPlaywright();
 
-await run("flutter", ["build", "web"], {
+await run("flutter", ["build", "web", "--dart-define=kineto.smoke=true"], {
   cwd: resolve(root, "packages/kineto_runtime/example"),
 });
 
@@ -17,7 +17,7 @@ const server = createStaticServer(webRoot);
 await new Promise((resolveListen) => server.listen(port, "127.0.0.1", resolveListen));
 
 try {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium();
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   const messages = [];
   page.on("console", (message) => messages.push(`${message.type()}: ${message.text()}`));
@@ -144,15 +144,6 @@ function run(command, args, options) {
       }
     });
   });
-}
-
-async function importPlaywright() {
-  try {
-    return await import("playwright");
-  } catch {
-    const require = createRequire(import.meta.url);
-    return require("playwright");
-  }
 }
 
 async function readPlaybackState(page) {

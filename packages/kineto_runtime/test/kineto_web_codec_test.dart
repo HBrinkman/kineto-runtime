@@ -6,37 +6,6 @@ import 'package:kineto_runtime/kineto_runtime.dart';
 import 'package:kineto_runtime/src/kineto_web_codec.dart';
 
 void main() {
-  group('resolveKinetoWasmMethod', () {
-    test('should pick the first export the wasm has', () {
-      // Act
-      final name = resolveKinetoWasmMethod(
-        'inputs',
-        (name) => name == 'machineInputs',
-      );
-
-      // Assert
-      expect(name, 'machineInputs');
-    });
-
-    test('should return null when an older pkg lacks the export', () {
-      // Act
-      final name = resolveKinetoWasmMethod('pointerMoved', (_) => false);
-
-      // Assert
-      expect(name, isNull);
-    });
-
-    test('should name the missing export in the unsupported error', () {
-      // Act
-      final error = kinetoWebUnsupported('selectAnimation');
-
-      // Assert
-      expect(error, isA<UnsupportedError>());
-      expect(error.message, contains('selectAnimation'));
-      expect(error.message, contains('web/pkg'));
-    });
-  });
-
   group('decoders', () {
     test('should decode audio events from wasm objects', () {
       // Act

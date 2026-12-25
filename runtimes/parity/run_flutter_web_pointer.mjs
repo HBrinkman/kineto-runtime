@@ -5,12 +5,12 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
+import { launchChromium } from "./chromium.mjs";
+
 const sdk = fileURLToPath(new URL("../../packages/kineto_runtime/", import.meta.url));
 const fixture = readFileSync(join(sdk, "example/assets/parity/sounds_demo.kvk"));
 assert.equal(createHash("sha256").update(fixture).digest("hex"),
@@ -37,6 +37,16 @@ Object point(KinetoPlayer player) {
   }
 }
 
+// The engine is fetched first on the web, so a player cannot load at once.
+String loadNow() {
+  try {
+    KinetoPlayer.loadBytes(Uint8List(0));
+    return 'loaded';
+  } on KinetoRuntimeException catch (error) {
+    return error.status.name;
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   const asset = 'sounds_demo.kvk';
@@ -48,7 +58,7 @@ Future<void> main() async {
   ];
   final mapped = point(control);
   control.dispose();
-  expose('control', [direct, mapped, point(control), point(KinetoPlayer.loadBytes(Uint8List(0)))]);
+  expose('control', [direct, mapped, point(control), loadNow()]);
   final first = await KinetoPlayer.loadAsset(asset);
   final second = await KinetoPlayer.loadAsset(asset);
   final events = <List<Object>>[];
@@ -87,7 +97,7 @@ function build() {
   writeFileSync(join(app, "pubspec.yaml"), `name: pointer_test
 publish_to: none
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: '>=3.4.0 <4.0.0'
 dependencies:
   flutter:
     sdk: flutter
@@ -96,7 +106,8 @@ dependencies:
 flutter:
   assets: [sounds_demo.kvk]
 `);
-  for (const args of [["pub", "get", "--offline"], ["build", "web", "--release", "--no-pub", "--no-wasm-dry-run"]]) {
+  for (const args of [["pub", "get", "--offline"], ["build", "web", "--release", "--no-pub", "--no-wasm-dry-run",
+    "--dart-define=kineto.smoke=true"]]) {
     execFileSync("flutter", ["--no-version-check", ...args], { cwd: app, stdio: "inherit" });
   }
   const web = join(app, "build/web");
@@ -330,7 +341,7 @@ try {
   });
   await new Promise((ok, fail) => server.once("error", fail).listen(0, "127.0.0.1", ok));
   const origin = "http://127.0.0.1:" + server.address().port;
-  browser = await chromium.launch({ headless: true, chromiumSandbox: true, args: [
+  browser = await launchChromium({ chromiumSandbox: true, args: [
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--no-proxy-server",
     "--disable-background-networking", "--disable-component-update", "--disable-sync",
   ] });

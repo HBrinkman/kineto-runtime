@@ -1,4 +1,4 @@
-//! Blend trees (issue #111).
+//! Blend trees.
 //!
 //! A blend state exported as an animation state with an empty clip id and
 //! posed nothing on device while the editor blended.
@@ -323,7 +323,7 @@ fn build_blend_doc_with(
 
 /// A pointer-driven input takes the cursor's normalised position. The runtime
 /// had no source field at all, so a document with one sat still unless the
-/// host app knew to feed it (issue #111).
+/// host app knew to feed it.
 #[test]
 fn a_pointer_driven_input_follows_the_cursor() {
     use kineto_engine::format::ListenerEventKind;

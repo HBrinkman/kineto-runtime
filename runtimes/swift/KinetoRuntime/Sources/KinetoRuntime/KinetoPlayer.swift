@@ -5,16 +5,30 @@ import QuartzCore
 import UIKit
 
 public enum KinetoRuntimeError: Error, Equatable, CustomStringConvertible {
-    case loadFailed(KinetoStatus, String)
-    case operationFailed(KinetoStatus, String)
+    /// What kind of failure it is. The same names on every platform.
+    public enum Status: UInt32, Sendable {
+        case nullPointer = 1
+        case invalidArgument = 2
+        case loadFailed = 3
+        case advanceFailed = 4
+        case renderFailed = 5
+        case unsupported = 6
+
+        init(_ status: KinetoStatus) {
+            self = Status(rawValue: UInt32(status.rawValue)) ?? .invalidArgument
+        }
+    }
+
+    case loadFailed(Status, String)
+    case operationFailed(Status, String)
     case invalidSurface
 
     public var description: String {
         switch self {
         case let .loadFailed(status, message):
-            "Kineto load failed (\(status.rawValue)): \(message)"
+            "Kineto load failed (\(status)): \(message)"
         case let .operationFailed(status, message):
-            "Kineto operation failed (\(status.rawValue)): \(message)"
+            "Kineto operation failed (\(status)): \(message)"
         case .invalidSurface:
             "Kineto surface is not available"
         }
@@ -26,6 +40,11 @@ public enum KinetoRuntimeError: Error, Equatable, CustomStringConvertible {
 /// Safe to call from any thread: calls on one player wait for each other, so a
 /// background `advance` cannot run while the view draws. Sound callbacks and views
 /// still belong on the main thread.
+///
+/// A new player is already playing its first clip. Two things move it, and only one
+/// of them is ``play()``: time passes in ``advance(_:)``, which a
+/// ``KinetoPlayerViewController`` calls every frame, and ``play()`` and ``pause()``
+/// are the switch of the timeline alone. State machines go on while it is paused.
 public final class KinetoPlayer: @unchecked Sendable {
     private var handle: OpaquePointer?
     /// The engine allows one call per player at a time, and text it returns lives
@@ -46,7 +65,8 @@ public final class KinetoPlayer: @unchecked Sendable {
             )
         }
         guard let loaded, isOk(status) else {
-            throw KinetoRuntimeError.loadFailed(status, "Unable to load .kvk data")
+            let reason = kineto_load_last_error_message().map(String.init(cString:)) ?? ""
+            throw KinetoRuntimeError.loadFailed(.init(status), "Unable to load .kvk data: \(reason)")
         }
         handle = loaded
     }
@@ -57,10 +77,10 @@ public final class KinetoPlayer: @unchecked Sendable {
     /// and wants the audio director and timeline audio this package provides.
     /// The handle is retained here and released when this object goes, so
     /// the caller's own reference is unaffected.
-    public init(retaining handle: OpaquePointer) throws {
+    init(retaining handle: OpaquePointer) throws {
         let status = kineto_retain(handle)
         guard isOk(status) else {
-            throw KinetoRuntimeError.loadFailed(status, "Unable to retain the player")
+            throw KinetoRuntimeError.loadFailed(.init(status), "Unable to retain the player")
         }
         self.handle = handle
     }
@@ -87,8 +107,11 @@ public final class KinetoPlayer: @unchecked Sendable {
         }
     }
 
-    /// Sets a number input to a normalised `0...1` value — the pointer entry
-    /// point. Values outside the range are clamped where they are read.
+    /// Sets a number input, in the units its author chose.
+    ///
+    /// The value is kept as given. A blend state compares it with its own
+    /// thresholds, which can lie anywhere; a property bound to the input reads it
+    /// as `0...1` and clamps it to that.
     public func setNumber(_ value: Double, input inputName: String, in stateMachineId: String) throws {
         try withHandle { handle in
             try stateMachineId.withCString { stateMachine in
@@ -100,7 +123,7 @@ public final class KinetoPlayer: @unchecked Sendable {
     }
 
     /// A pointer event at a document point. Whatever listens there drives its
-    /// input; the host does not need to know which one (issue #74).
+    /// input; the host does not need to know which one.
     /// Returns how many listeners fired.
     @discardableResult
     public func pointerEvent(_ event: PointerEvent, x: Double, y: Double) throws -> Int {
@@ -116,14 +139,18 @@ public final class KinetoPlayer: @unchecked Sendable {
     /// It drives what reads the pointer continuously — following targets,
     /// extent-dragged bindings, pointer-sourced inputs. Without it a following
     /// target only updates on tap, so "look at my finger" means "look where I
-    /// last tapped" (issue #111).
+    /// last tapped".
     ///
     /// It also moves the engine's hover set: Pointer Enter and Exit listeners
     /// fire as the pointer crosses a subject's edge. Send `.exit` through
     /// `pointerEvent` when a touch lifts or the pointer leaves the view.
-    public func pointerMoved(x: Double, y: Double) throws {
+    /// Returns how many listeners fired.
+    @discardableResult
+    public func pointerMoved(x: Double, y: Double) throws -> Int {
         try withHandle { handle in
-            try check(kineto_pointer_moved(handle, x, y))
+            var fired: UInt32 = 0
+            try check(kineto_pointer_moved(handle, x, y, &fired))
+            return Int(fired)
         }
     }
 
@@ -158,7 +185,7 @@ public final class KinetoPlayer: @unchecked Sendable {
     }
 
     /// The artboard background the surface clears to, as straight (not
-    /// premultiplied) RGBA bytes (issue #233). All zeros is transparent: no
+    /// premultiplied) RGBA bytes. All zeros is transparent: no
     /// background, or a fully clear one — the same answer wasm and the vello
     /// surface give for the same file.
     public func backgroundColor() throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
@@ -210,6 +237,8 @@ public final class KinetoPlayer: @unchecked Sendable {
         return copyStateMachineString(stateMachineId, handle: handle, kineto_get_active_transition)
     }
 
+    /// How far the running transition is, `0...1`, and 0 without one. Throws for a
+    /// state machine the document does not have.
     public func transitionProgress(in stateMachineId: String) throws -> Double {
         try withHandle { handle in
             try stateMachineId.withCString { stateMachine in
@@ -221,7 +250,7 @@ public final class KinetoPlayer: @unchecked Sendable {
         }
     }
 
-    /// One state machine in the document (issue #111 introspection).
+    /// One state machine in the document (introspection).
     public struct MachineInfo: Equatable, Identifiable, Sendable {
         public let id: String
         public let name: String
@@ -314,17 +343,24 @@ public final class KinetoPlayer: @unchecked Sendable {
         }
     }
 
-    /// Starts the active animation clip.
-    ///
-    /// The timeline only advances while the player is playing, so a clip's
-    /// audio has no playhead to follow until this is called (issue #111).
+    /// Starts or resumes the timeline. A new player is already playing.
     public func play() throws {
         try withHandle { handle in
             try check(kineto_play(handle))
         }
     }
 
-    /// Pauses playback, leaving the playhead where it is.
+    /// Whether the timeline is playing.
+    public var isPlaying: Bool {
+        guard let handle else {
+            return false
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return kineto_is_playing(handle)
+    }
+
+    /// Pauses the timeline where it is. State machines go on.
     public func pause() throws {
         try withHandle { handle in
             try check(kineto_pause(handle))
@@ -340,7 +376,7 @@ public final class KinetoPlayer: @unchecked Sendable {
         }
     }
 
-    /// One audio file the document refers to (issue #111).
+    /// One audio file the document refers to.
     ///
     /// A `.kvk` names its audio and carries none of it, so this is what a host
     /// asks the user for.
@@ -365,8 +401,7 @@ public final class KinetoPlayer: @unchecked Sendable {
         }
     }
 
-    /// One audio clip that should be sounding right now, on the timeline
-    /// (issue #111).
+    /// One audio clip that should be sounding right now, on the timeline.
     ///
     /// `sourcePosition` is the point *inside the file* that belongs at the
     /// current playhead, so a host can start there and stay in step.
@@ -406,7 +441,7 @@ public final class KinetoPlayer: @unchecked Sendable {
         }
     }
 
-    /// One sound a state machine can fire (issue #111).
+    /// One sound a state machine can fire.
     ///
     /// A `.kvk` carries no audio bytes: it names the sound, and the app ships
     /// the file. `sourceName` is the file the sound was authored against, when
@@ -489,7 +524,7 @@ public final class KinetoPlayer: @unchecked Sendable {
 
     private func withHandle<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         guard let handle else {
-            throw KinetoRuntimeError.operationFailed(KinetoStatus_NullPointer, "Player has been destroyed")
+            throw KinetoRuntimeError.operationFailed(.nullPointer, "Player has been destroyed")
         }
         lock.lock()
         defer { lock.unlock() }
@@ -498,7 +533,7 @@ public final class KinetoPlayer: @unchecked Sendable {
 
     private func check(_ status: KinetoStatus) throws {
         guard isOk(status) else {
-            throw KinetoRuntimeError.operationFailed(status, lastErrorMessage())
+            throw KinetoRuntimeError.operationFailed(.init(status), lastErrorMessage())
         }
     }
 
@@ -529,11 +564,53 @@ public final class KinetoPlayer: @unchecked Sendable {
     }
 }
 
+/// Plays a ``KinetoPlayer`` full view and delivers touch, pointer and pencil to it.
 public final class KinetoPlayerViewController: UIViewController {
     public let player: KinetoPlayer
-    public var isPlaybackEnabled: Bool
 
-    /// Plays the sounds the machine fires (issue #111).
+    /// Whether this controller moves the player on every frame.
+    ///
+    /// False freezes everything, state machines included, whatever
+    /// ``KinetoPlayer/play()`` says: use it to hold a frame, or to call
+    /// ``KinetoPlayer/advance(_:)`` yourself. To start with only the timeline
+    /// standing still, call ``KinetoPlayer/pause()`` and leave this true.
+    public var isPlaybackEnabled: Bool {
+        didSet {
+            if !isPlaybackEnabled {
+                timelineAudio?.pauseAll()
+            }
+        }
+    }
+
+    /// Called after every frame that was drawn, on the main thread.
+    public var onFrame: (() -> Void)?
+
+    /// Called when drawing or advancing starts to fail, and when the reason
+    /// changes: show a still image instead, for example.
+    public var onError: ((Error) -> Void)?
+
+    /// Whether a failure is also written over the artwork. Turn it off to show
+    /// your own fallback from ``onError``.
+    public var showsErrors = true {
+        didSet {
+            errorLabel.isHidden = !showsErrors || lastError == nil
+        }
+    }
+
+    /// Why nothing is drawn, or nil while all is well.
+    public private(set) var lastError: String?
+
+    /// Plays the timeline's soundtrack: the selected clip's and that of every clip
+    /// an active state plays. Optional, like ``audio``.
+    public var timelineAudio: KinetoTimelineAudio? {
+        didSet {
+            if timelineAudio !== oldValue {
+                oldValue?.pauseAll()
+            }
+        }
+    }
+
+    /// Plays the sounds the machine fires.
     ///
     /// Optional, and nil by default: a `.kvk` carries no audio files, so a
     /// host that ships none has nothing to play. Set one and every frame
@@ -544,7 +621,7 @@ public final class KinetoPlayerViewController: UIViewController {
     private var renderSurface: UnsafeMutableRawPointer?
     private var displayLink: CADisplayLink?
     private let errorLabel = UILabel()
-    private var lastSurfaceError: String?
+    private var surfaceError: KinetoRuntimeError?
     private var isPreparingSurface = false
     private var lastTimestamp: CFTimeInterval?
 
@@ -581,7 +658,7 @@ public final class KinetoPlayerViewController: UIViewController {
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        lastSurfaceError = nil
+        surfaceError = nil
         ensureSurface()
         startDisplayLink()
     }
@@ -590,8 +667,9 @@ public final class KinetoPlayerViewController: UIViewController {
         super.viewDidDisappear(animated)
         stopDisplayLink()
         // The machine stops advancing, so its sounds stop too — the same rule
-        // the editor follows when you leave the Logic tab (issue #111).
+        // the editor follows when you leave the Logic tab.
         audio?.stopAll()
+        timelineAudio?.pauseAll()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -601,8 +679,7 @@ public final class KinetoPlayerViewController: UIViewController {
 
     // MARK: - Touch
 
-    /// Called with the ids of the listeners a touch fired, so a host can log
-    /// or react. Optional: the machine drives itself either way.
+    /// Called with how many listeners a touch fired, so a host can log or react. Optional: the machine drives itself either way.
     public var onPointerEvent: ((KinetoPlayer.PointerEvent, Int) -> Void)?
 
     /// Whether a touch or click is down, so a hover ending under a press is
@@ -681,7 +758,7 @@ public final class KinetoPlayerViewController: UIViewController {
     /// drawable pixels through the layer's contents scale, then drawable to
     /// document through the fit the renderer applies. That second step landed
     /// when the surface started fitting the document into the drawable
-    /// (issue #111) — until then a drawable pixel *was* a document unit, and
+    /// — until then a drawable pixel *was* a document unit, and
     /// this multiplied by the scale and stopped. Every touch has been landing
     /// where the artwork is not ever since, which reads as "the target does
     /// not react".
@@ -736,6 +813,7 @@ public final class KinetoPlayerViewController: UIViewController {
                 audio.pump(player)
                 audio.collectFinished()
             }
+            timelineAudio?.sync(player.activeAudioClips())
         }
         guard let renderSurface else {
             throw KinetoRuntimeError.invalidSurface
@@ -756,12 +834,13 @@ public final class KinetoPlayerViewController: UIViewController {
             scale: metalView.window?.screen.scale ?? UIScreen.main.scale
         )
         if let renderSurface {
-            if !isOk(kineto_surface_resize(renderSurface, width, height)) {
-                showRenderError(surfaceLastErrorMessage())
+            let status = kineto_surface_resize(renderSurface, width, height)
+            if !isOk(status) {
+                report(.operationFailed(.init(status), surfaceLastErrorMessage()))
             }
             return
         }
-        guard !isPreparingSurface, lastSurfaceError == nil else {
+        guard !isPreparingSurface, surfaceError == nil else {
             return
         }
         isPreparingSurface = true
@@ -785,11 +864,12 @@ public final class KinetoPlayerViewController: UIViewController {
         renderSurface = kineto_surface_create_from_ca_metal_layer(layer, width, height, &status)
         if !isOk(status) {
             renderSurface = nil
-            lastSurfaceError = surfaceLastErrorMessage()
-            showRenderError(lastSurfaceError ?? "")
+            let error = KinetoRuntimeError.operationFailed(.init(status), surfaceLastErrorMessage())
+            surfaceError = error
+            report(error)
         } else {
-            lastSurfaceError = nil
-            clearRenderError()
+            surfaceError = nil
+            clearError()
         }
     }
 
@@ -817,13 +897,12 @@ public final class KinetoPlayerViewController: UIViewController {
         lastTimestamp = link.timestamp
         do {
             try renderFrame(deltaTime: delta)
-            clearRenderError()
+            clearError()
+            onFrame?()
+        } catch KinetoRuntimeError.invalidSurface {
+            report(surfaceError ?? .invalidSurface)
         } catch {
-            if case KinetoRuntimeError.invalidSurface = error, let lastSurfaceError {
-                showRenderError(lastSurfaceError)
-            } else {
-                showRenderError(String(describing: error))
-            }
+            report(error)
         }
     }
 
@@ -843,12 +922,27 @@ public final class KinetoPlayerViewController: UIViewController {
         ])
     }
 
-    private func showRenderError(_ message: String) {
+    /// Tells the host once per reason, not once per frame.
+    private func report(_ error: Error) {
+        let message = String(describing: error)
+        guard message != lastError else {
+            return
+        }
+        lastError = message
         errorLabel.text = "Kineto renderer unavailable\n\(message)"
-        errorLabel.isHidden = false
+        errorLabel.isHidden = !showsErrors
+        onError?(error)
     }
 
-    private func clearRenderError() {
+    private func report(_ error: KinetoRuntimeError) {
+        report(error as Error)
+    }
+
+    private func clearError() {
+        guard lastError != nil else {
+            return
+        }
+        lastError = nil
         errorLabel.isHidden = true
     }
 

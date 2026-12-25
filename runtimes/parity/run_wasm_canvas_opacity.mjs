@@ -1,4 +1,4 @@
-// Web runtime node-opacity pixel check (issue #386).
+// Web runtime node-opacity pixel check.
 //
 // Draws engine/kineto_engine/tests/fixtures/opacity_parity.kvk with the wasm
 // player's `renderToCanvas` in headless Chromium and compares the pixel at

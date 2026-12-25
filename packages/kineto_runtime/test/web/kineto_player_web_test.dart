@@ -9,17 +9,16 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kineto_runtime/kineto_runtime.dart';
 
-/// A stand-in for `KinetoWasmPlayer` exposing the exports of the committed pkg,
-/// optionally with the ones a newer pkg adds, so the web player's interop and
-/// feature detection run in a real browser without the wasm.
-JSObject _fakeWasmPlayer(List<String> calls, {bool newer = false}) {
+/// A stand-in for `KinetoWasmPlayer`, so the web player's interop runs in a real
+/// browser without the wasm.
+JSObject _fakeWasmPlayer(List<String> calls) {
   final player = JSObject();
   void method(String name, JSFunction function) =>
       player.setProperty(name.toJS, function);
 
   method(
     'documentPoint',
-    ((JSNumber x, JSNumber y, JSNumber w, JSNumber h) {
+    ((JSNumber w, JSNumber h, JSNumber x, JSNumber y) {
       calls.add('documentPoint');
       return Float64List.fromList([
         x.toDartDouble / w.toDartDouble * 1000,
@@ -52,53 +51,77 @@ JSObject _fakeWasmPlayer(List<String> calls, {bool newer = false}) {
         .toJS,
   );
   method('free', (() => calls.add('free')).toJS);
-  if (newer) {
-    method(
-      'pointerMoved',
-      ((JSNumber x, JSNumber y) {
-        calls.add('pointerMoved ${x.toDartDouble} ${y.toDartDouble}');
-        return 0.toJS;
-      }).toJS,
-    );
-    method('play', (() => calls.add('play')).toJS);
-    method('pause', (() => calls.add('pause')).toJS);
-    method(
-      'selectAnimation',
-      ((JSString id) => calls.add('select ${id.toDart}')).toJS,
-    );
-    method(
-      'stateMachines',
-      (() => [
-            {'id': 'm1', 'name': 'Main'},
-          ].jsify()).toJS,
-    );
-    method(
-      'machineInputs',
-      ((JSString machine) => [
-            {
-              'id': 'i1',
-              'name': 'isOn',
-              'kind': 'bool',
-              'defaultBool': true,
-              'defaultNumber': 0,
-            },
-          ].jsify()).toJS,
-    );
-    method(
-      'activeAudioClips',
-      (() => [
-            {
-              'trackId': 't',
-              'assetId': 'a',
-              'fileName': 'music.mp3',
-              'sourcePosition': 0.5,
-              'volume': 1,
-            },
-          ].jsify()).toJS,
-    );
-  }
+  method(
+    'pointerMoved',
+    ((JSNumber x, JSNumber y) {
+      calls.add('pointerMoved ${x.toDartDouble} ${y.toDartDouble}');
+      return 0.toJS;
+    }).toJS,
+  );
+  method('play', (() => calls.add('play')).toJS);
+  method('pause', (() => calls.add('pause')).toJS);
+  method(
+    'selectAnimation',
+    ((JSString id) => calls.add('select ${id.toDart}')).toJS,
+  );
+  method(
+    'stateMachines',
+    (() => [
+          {'id': 'm1', 'name': 'Main'},
+        ].jsify()).toJS,
+  );
+  method(
+    'machineInputs',
+    ((JSString machine) => [
+          {
+            'id': 'i1',
+            'name': 'isOn',
+            'kind': 'bool',
+            'defaultBool': true,
+            'defaultNumber': 0,
+          },
+        ].jsify()).toJS,
+  );
+  method(
+    'activeAudioClips',
+    (() => [
+          {
+            'trackId': 't',
+            'assetId': 'a',
+            'fileName': 'music.mp3',
+            'sourcePosition': 0.5,
+            'volume': 1,
+          },
+        ].jsify()).toJS,
+  );
+  method(
+    'setBool',
+    ((JSString machine, JSString input, JSBoolean value) =>
+        _throw.callAsFunction(null, 'invalidArgument'.toJS, 'no such input'.toJS)).toJS,
+  );
+  method(
+    'advance',
+    ((JSNumber delta) => _throw.callAsFunction(null, null, 'broke'.toJS)).toJS,
+  );
   return player;
 }
+
+/// Throws what the engine throws: an `Error` with a `status`.
+final JSFunction _throw = globalContext.callMethod<JSFunction>(
+  'eval'.toJS,
+  '''(status, message) => {
+    const error = new Error(message);
+    if (status) error.status = status;
+    throw error;
+  }'''
+      .toJS,
+);
+
+Matcher _throwsKineto(KinetoStatus status, String message) => throwsA(
+      isA<KinetoRuntimeException>()
+          .having((e) => e.status, 'status', status)
+          .having((e) => e.message, 'message', contains(message)),
+    );
 
 Future<KinetoPlayer> _load(JSObject wasmPlayer) async {
   final bridge = JSObject()
@@ -111,7 +134,7 @@ Future<KinetoPlayer> _load(JSObject wasmPlayer) async {
 }
 
 void main() {
-  test('should answer from the exports the committed pkg has', () async {
+  test('should decode what the engine answers', () async {
     // Arrange
     final calls = <String>[];
     final player = await _load(_fakeWasmPlayer(calls));
@@ -136,22 +159,68 @@ void main() {
     expect(calls.last, 'free');
   });
 
-  test('should throw UnsupportedError for exports an older pkg lacks', () async {
+  test('should throw the same exception as on the other platforms', () async {
     // Arrange
     final player = await _load(_fakeWasmPlayer([]));
 
     // Act + Assert
-    expect(() => player.pointerMoved(1, 2), throwsUnsupportedError);
-    expect(player.play, throwsUnsupportedError);
-    expect(() => player.selectAnimation('a'), throwsUnsupportedError);
-    expect(player.stateMachines, throwsUnsupportedError);
-    expect(player.activeAudioClips, throwsUnsupportedError);
+    expect(
+      () => player.setBool('m', 'nope', true),
+      _throwsKineto(KinetoStatus.invalidArgument, 'no such input'),
+    );
+    expect(
+      () => player.advance(0.1),
+      _throwsKineto(KinetoStatus.advanceFailed, 'broke'),
+    );
+    player.dispose();
+    expect(
+      () => player.getActiveState('m'),
+      _throwsKineto(KinetoStatus.nullPointer, 'disposed'),
+    );
   });
 
-  test('should call the exports a newer pkg adds', () async {
+  test('should refuse to load without waiting for the engine', () {
+    expect(
+      () => KinetoPlayer.loadBytes(Uint8List(8)),
+      _throwsKineto(KinetoStatus.unsupported, 'loadBytesAsync'),
+    );
+  });
+
+  test('should report a document the engine refuses', () async {
+    final refuse = globalContext.callMethod<JSFunction>(
+      'eval'.toJS,
+      '''async () => {
+        throw Object.assign(new Error("not a kvk"), { status: "loadFailed" });
+      }'''
+          .toJS,
+    );
+    globalContext.setProperty(
+      '__kinetoRuntimeBridge'.toJS,
+      JSObject()..setProperty('createPlayer'.toJS, refuse),
+    );
+    await expectLater(
+      KinetoPlayer.loadBytesAsync(Uint8List(8)),
+      _throwsKineto(KinetoStatus.loadFailed, 'not a kvk'),
+    );
+  });
+
+  test('should fail, not hand out a dead player, without the engine', () async {
+    // Act: the test server has no bridge script to give.
+    globalContext.delete('__kinetoRuntimeBridge'.toJS);
+    await expectLater(
+      KinetoPlayer.loadBytesAsync(Uint8List(8)),
+      _throwsKineto(KinetoStatus.unsupported, 'not available'),
+    );
+
+    // Assert: the next call tries again.
+    final player = await _load(_fakeWasmPlayer([]));
+    expect(player.isDisposed, isFalse);
+  });
+
+  test('should call the engine methods', () async {
     // Arrange
     final calls = <String>[];
-    final player = await _load(_fakeWasmPlayer(calls, newer: true));
+    final player = await _load(_fakeWasmPlayer(calls));
 
     // Act
     player

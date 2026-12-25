@@ -46,8 +46,12 @@ view.player = null
 player.close()
 ```
 
-Everything throws `KinetoRuntimeException`, with a `status` and the engine's message,
-for a document that will not load, an unknown name or a closed player.
+Everything throws `KinetoRuntimeException`, with a `status` and the engine's reason,
+for a document that will not load, an unknown name, an input of another kind or a
+closed player.
+
+A number is passed on in the units its author chose. A property bound to it reads
+`0..1`; a blend state may use any range.
 
 `KinetoPlayer` may be called from any thread. `KinetoPlayerView` is main-thread only,
 like any view.
@@ -60,21 +64,22 @@ player without the view, call `documentPoint`, then `pointerEvent` or `pointerMo
 
 ## Audio
 
-A `.kvk` names its audio and carries none of it, and this runtime does not make a
-sound. The engine reports; the app plays.
+A `.kvk` names its audio and carries none of it: the app ships the files.
+`audioEvents()` and `audioAssets()` list what the document names.
 
 ```kotlin
+val library = KinetoAudioLibrary().bindName("Pop", KinetoSoundSource.Asset("pop.wav"))
+val director = KinetoAudioDirector(context, player, library)   // one-shots
+val timeline = KinetoTimelineAudio(context, library)           // the clip's track
+
 view.onFrame = {
-    for (id in player.takeFiredAudioEvents()) playSoundFor(id)   // one-shots
-    syncTimeline(player.activeAudioClips())                      // the clip's track
+    director.pump(player)
+    timeline.sync(player.activeAudioClips())
 }
-view.onPointerEvent = { _, _ ->
-    for (id in player.takeFiredAudioEvents()) playSoundFor(id)   // a tap fires too
-}
+view.onPointerEvent = { _, _ -> director.pump(player) }        // a tap fires too
 ```
 
-`audioEvents()` and `audioAssets()` list what the document names. iOS has a ready-made
-player for this (`KinetoAudioDirector`). Android does not yet.
+To play sounds another way, collect them with `takeFiredAudioEvents()` instead.
 
 ## When something fails
 

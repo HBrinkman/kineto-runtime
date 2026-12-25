@@ -1,4 +1,4 @@
-//! Cross-runtime camera parity (issue #202, ADR 0010).
+//! Cross-runtime camera parity (ADR 0010).
 //!
 //! The editor previews a camera move — position, zoom and rotation, each
 //! eased differently, on an artboard away from the document origin — and

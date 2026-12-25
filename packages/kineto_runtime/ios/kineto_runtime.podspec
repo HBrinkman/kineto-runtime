@@ -33,7 +33,7 @@ Pod::Spec.new do |s|
   # (DynamicLibrary.process()), which the static linker cannot see — with
   # -dead_strip (Xcode release default) every C ABI symbol not referenced
   # from native code is stripped from the app binary and the FFI lookup
-  # fails at runtime ("engine not linked", issue #54). Marking each entry
+  # fails at runtime ("engine not linked"). Marking each entry
   # point as a link root (-u) keeps the full ABI alive without
   # -force_load'ing the whole archive. Keep this list in sync with
   # engine/kineto_engine/src/ffi/c.rs and tool/check_runtime_symbols.sh.
@@ -56,8 +56,10 @@ Pod::Spec.new do |s|
     kineto_get_transition_progress
     kineto_gpu_prepare
     kineto_hit_test_document_point
+    kineto_is_playing
     kineto_last_error_message
     kineto_load
+    kineto_load_last_error_message
     kineto_machine_inputs
     kineto_pause
     kineto_play

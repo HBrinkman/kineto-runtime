@@ -1,7 +1,7 @@
 import XCTest
 @testable import KinetoRuntime
 
-/// Issue #111 — the runtime plays a machine's sounds, and every rule about
+/// The runtime plays a machine's sounds, and every rule about
 /// *when* is pinned here with a fake sound factory, so no audio device is
 /// involved.
 final class KinetoAudioTests: XCTestCase {
@@ -237,7 +237,7 @@ private final class FakeSoundFactory: KinetoSoundFactory {
     }
 }
 
-/// Issue #111 — the introspection a reference app needs to *show* a document
+/// The introspection a reference app needs to *show* a document
 /// rather than drive a known one, against a real `.kvk` so the record parsing
 /// is exercised end to end.
 final class KinetoIntrospectionTests: XCTestCase {
@@ -308,7 +308,7 @@ final class KinetoIntrospectionTests: XCTestCase {
     }
 }
 
-/// Issue #111 — timeline audio converges on the playhead rather than being
+/// Timeline audio converges on the playhead rather than being
 /// triggered. Every rule below is what keeps runtime playback and the editor's
 /// preview telling the same story about a document.
 final class KinetoTimelineAudioTests: XCTestCase {
@@ -329,7 +329,7 @@ final class KinetoTimelineAudioTests: XCTestCase {
 
     /// A stop that the next frame undoes is not a stop. `sync` restarted the
     /// clip immediately, so the reference app's stop button silenced the
-    /// timeline for one frame (issue #111).
+    /// timeline for one frame.
     func testStopAllKeepsTheTimelineSilentAcrossLaterSyncs() {
         let factory = FakeSoundFactory()
         let timeline = makeTimeline(factory)

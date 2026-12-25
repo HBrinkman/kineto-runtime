@@ -1,4 +1,4 @@
-//! Cross-runtime geometry parity (issue #111).
+//! Cross-runtime geometry parity.
 //!
 //! The editor writes down the cubic segments it believes a path has, in
 //! `test/fixtures/geometry/path_segments.txt`; this reads the same `.kvk`,

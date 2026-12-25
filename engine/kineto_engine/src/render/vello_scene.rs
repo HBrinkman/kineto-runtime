@@ -21,13 +21,12 @@ pub struct RenderScene {
     ///
     /// The exporter has always written this and the engine never read it, so
     /// the scene was drawn 1:1 in pixels — a 1920x1080 document on a larger
-    /// drawable sat in the corner at the wrong size instead of being fitted
-    /// (issue #111 parity audit §5.10).
+    /// drawable sat in the corner at the wrong size instead of being fitted.
     pub canvas: (f64, f64),
     /// The virtual camera the whole document is drawn through, already
     /// composed. Identity when the document has none.
     pub camera: Affine,
-    /// The artboard background (issue #233, ADR-0011): straight, not
+    /// The artboard background (ADR-0011): straight, not
     /// premultiplied, RGBA. The whole surface is cleared to it before any
     /// node is painted. `None` is transparent — every file written before the
     /// field existed, and any whose alpha is 0.
@@ -151,7 +150,7 @@ pub struct RenderCommand {
     /// backend that does not walk the layers yet (the web Canvas2D preview)
     /// can multiply this in instead.
     pub opacity: f64,
-    /// The composed transform of every group above this node (issue #74).
+    /// The composed transform of every group above this node.
     /// Identity for a top-level node. Groups were exported all along and
     /// nothing read them, so a group with a transform drew its contents at
     /// the wrong place.
@@ -168,7 +167,7 @@ pub struct RenderCommand {
     /// Drop shadows behind this command, in the order they were authored.
     ///
     /// `RenderCommand` had no effects member at all, so a shape with a shadow
-    /// drew flat on device (issue #111).
+    /// drew flat on device.
     pub shadows: Vec<RenderShadow>,
     /// Inset drop shadows, drawn inside the shape over its fills and under
     /// its stroke, clipped to its outline.
@@ -185,7 +184,7 @@ pub struct RenderCommand {
     /// How this node composites against what is already drawn.
     ///
     /// The editor has had 16 modes since M11 and the schema had none, so every
-    /// node composited as Normal on device (issue #111).
+    /// node composited as Normal on device.
     pub blend_mode: RenderBlendMode,
 }
 
@@ -389,7 +388,7 @@ pub enum RenderShape {
     /// A bitmap, drawn into `0..width x 0..height` in the node's own space.
     ///
     /// The PNG bytes have shipped in every `.kvk` since image nodes existed
-    /// and nothing drew them (issue #111), so every image was dead weight in
+    /// and nothing drew them, so every image was dead weight in
     /// the package and a hole in the artwork.
     Image {
         width: f64,
@@ -531,7 +530,7 @@ pub struct RenderStroke {
     pub dash_offset: f64,
     /// Which side of the outline the line sits on.
     pub align: RenderStrokeAlign,
-    /// Trim path (issue #158), as fractions of the outline's arc length:
+    /// Trim path, as fractions of the outline's arc length:
     /// start and end pick the drawn span, offset slides it and wraps. The
     /// neutral `0, 1, 0` draws the whole stroke. See [`trim_windows`].
     pub trim_start: f64,
@@ -551,7 +550,7 @@ pub struct TrimWindow {
 /// Spans shorter than this draw nothing rather than a dot.
 const EMPTY_TRIM: f64 = 1e-6;
 
-/// The spans of an outline a trimmed stroke draws (issue #158).
+/// The spans of an outline a trimmed stroke draws.
 ///
 /// `None` means the trim is neutral: draw the outline untouched, closed
 /// contours staying closed. An empty list draws nothing. Otherwise the spans
@@ -844,8 +843,8 @@ fn build_scene(
 
     // The author's z-order. The runtime drew in document order and could not
     // re-sort, so a node sent forward or back in the editor did not move on
-    // device (issue #111). A stable sort keeps document order as the
-    // tie-break, which is what every pre-#111 file relies on since they all
+    // device. A stable sort keeps document order as the
+    // tie-break, which is what every older file relies on since they all
     // say 0.
     if document
         .nodes()
@@ -1176,7 +1175,7 @@ fn mask_artwork(
 /// renderer puts between a document coordinate and a pixel. A host that hit
 /// tests has to undo exactly that, and doing the arithmetic on its side is how
 /// it drifts: the surface started fitting the document into the drawable
-/// (issue #111) while the reference app still multiplied the touch by the
+/// while the reference app still multiplied the touch by the
 /// layer's contents scale, so every tap landed somewhere the artwork was not.
 ///
 /// A degenerate surface or a non-invertible camera returns the point
@@ -1201,7 +1200,7 @@ pub fn document_point(
 /// all, so a document that panned or zoomed sat still on device. Camera tracks
 /// target the reserved id `__camera__`, which matches no node — the runtime
 /// used to hand them to a node lookup that always failed, so they did nothing
-/// twice over (issue #111).
+/// twice over.
 ///
 /// Applied about the canvas centre, which is what
 /// `frame_renderer.dart:141-147` does.
@@ -1247,7 +1246,7 @@ pub fn camera_affine(
 /// mean it could be grouped, hidden or masked.
 pub const CAMERA_NODE_ID: &str = "__camera__";
 
-/// Nodes back to front, the order the editor paints them (issue #148,
+/// Nodes back to front, the order the editor paints them (its
 /// `RenderStackResolver`): root nodes in `doc.nodes` order, each group in its
 /// `children` order.
 ///
@@ -1257,7 +1256,7 @@ pub const CAMERA_NODE_ID: &str = "__camera__";
 /// claimed by two groups belongs to the first, and one no walk reaches (a
 /// cycle) does not draw: the editor's rules.
 ///
-/// The frame changes the walk in two ways (issue #214), both sibling-local
+/// The frame changes the walk in two ways, both sibling-local
 /// (D5) and both the editor's own rules:
 ///
 ///  * a Swap Group walks only the child it shows ([`solo_child`]) — and its
@@ -2220,7 +2219,7 @@ fn all_fills_v2(
 ///
 /// This used to be `kind_as_solid_fill()?`, so a gradient node returned `None`
 /// and drew with no fill at all — the single biggest "it looks wrong" for a
-/// designed document (issue #111 parity audit §3).
+/// designed document.
 fn fill_v2_paint(
     fill: Option<format::generated::kineto::FillV2<'_>>,
     opacity: f64,
@@ -2267,7 +2266,7 @@ fn fill_v2_paint(
 ///
 /// `gradientStopColor`, `gradientStopOpacity` and `gradientStopOffset` used to
 /// export as `FillColor`/`Opacity` — the "closest analogue" — so animating a
-/// stop replaced the node's whole fill or faded the node (issue #111). They
+/// stop replaced the node's whole fill or faded the node. They
 /// have kinds of their own now, and drive every stop of the gradient
 /// together: the schema keys an override by node, not by stop index, so
 /// per-stop animation is still out of reach and is recorded as such.
@@ -2396,8 +2395,7 @@ fn color_from_kineto(color: &format::Color, opacity: f64) -> Option<RenderColor>
 /// would have to mean recolouring every stop, which is the editor's separate
 /// `gradientStopColor` property — and that one has no runtime representation
 /// and is reported as such by the export pre-flight. Silently flattening the
-/// gradient to a solid here would be the same class of mistake this issue
-/// exists to remove.
+/// gradient to a solid here would be the same class of mistake.
 fn override_fill(base: RenderPaint, color: Option<u32>) -> RenderPaint {
     match base {
         RenderPaint::Solid(solid) => RenderPaint::Solid(override_color(solid, color)),
@@ -3105,7 +3103,7 @@ fn draw_inner_shadow(
 /// own outline stays exactly where it is — offsetting the curve instead would
 /// move it, and round-join artefacts on tight corners would differ from the
 /// editor. `RenderStroke` used to have no alignment at all, so every stroke
-/// straddled the outline however it was authored (issue #111).
+/// straddled the outline however it was authored.
 #[cfg(feature = "vello-render")]
 fn stroke_aligned(
     scene: &mut vello::Scene,
@@ -3171,7 +3169,7 @@ fn stroke_aligned(
 #[cfg(any(feature = "vello-render", feature = "web-runtime"))]
 const TRIM_ACCURACY: f64 = 1e-3;
 
-/// `outline` cut down to the spans `stroke`'s trim draws (issue #158), each
+/// `outline` cut down to the spans `stroke`'s trim draws, each
 /// subpath trimmed on its own. `None` when the trim is neutral and the
 /// outline should be stroked as it is.
 #[cfg(any(feature = "vello-render", feature = "web-runtime"))]
@@ -3554,7 +3552,7 @@ fn vello_color(color: RenderColor) -> vello::peniko::Color {
 mod path_tests {
     use super::*;
 
-    /// Issue #111 device QA: paths rendered as spikes fanning out from the
+    /// Paths rendered as spikes fanning out from the
     /// top-left while rectangles came out fine.
     ///
     /// Handles are stored relative to their anchor. Treating them as absolute

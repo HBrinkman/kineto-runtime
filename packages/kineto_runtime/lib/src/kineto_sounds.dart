@@ -81,6 +81,17 @@ final class KinetoBytesSound extends KinetoSoundSource {
   int get hashCode => Object.hash('bytes', identityHashCode(bytes), extension);
 }
 
+/// What a [KinetoPlayerView] with sounds does to the app's iOS audio session.
+enum KinetoIosAudioSession {
+  /// Leaves it as the app set it. Out of the box iOS then follows the ring
+  /// switch: sounds are silent when the phone is.
+  unchanged,
+
+  /// Sets the category to `playback` and activates it: sounds are heard whatever
+  /// the ring switch says, and other apps' music stops.
+  playback,
+}
+
 /// The sounds a [KinetoPlayerView] plays, and which file each one means.
 ///
 /// Played by the platform's own audio director — `KinetoAudioDirector` and
@@ -108,6 +119,7 @@ final class KinetoSounds {
     this.byName = const {},
     this.bySourceName = const {},
     this.timeline = true,
+    this.iosAudioSession = KinetoIosAudioSession.unchanged,
   });
 
   /// Binds each file in [assets] by its file name (`click.wav`) and by that
@@ -116,6 +128,7 @@ final class KinetoSounds {
   factory KinetoSounds.fromAssets(
     Iterable<String> assets, {
     bool timeline = true,
+    KinetoIosAudioSession iosAudioSession = KinetoIosAudioSession.unchanged,
   }) {
     final bySourceName = <String, KinetoSoundSource>{};
     final byName = <String, KinetoSoundSource>{};
@@ -131,6 +144,7 @@ final class KinetoSounds {
       byName: byName,
       bySourceName: bySourceName,
       timeline: timeline,
+      iosAudioSession: iosAudioSession,
     );
   }
 
@@ -147,12 +161,17 @@ final class KinetoSounds {
   /// every clip an active state plays.
   final bool timeline;
 
+  /// What showing the view does to the audio session the whole app shares, on
+  /// iOS. Nothing, unless you ask.
+  final KinetoIosAudioSession iosAudioSession;
+
   /// What crosses the platform channel to the native view.
   Map<String, Object?> toCreationParams() => {
         'byEventId': _encodeAll(byEventId),
         'byName': _encodeAll(byName),
         'bySourceName': _encodeAll(bySourceName),
         'timeline': timeline,
+        'iosAudioSession': iosAudioSession.name,
       };
 
   static Map<String, Object?> _encodeAll(
@@ -166,6 +185,7 @@ final class KinetoSounds {
   bool operator ==(Object other) =>
       other is KinetoSounds &&
       other.timeline == timeline &&
+      other.iosAudioSession == iosAudioSession &&
       mapEquals(other.byEventId, byEventId) &&
       mapEquals(other.byName, byName) &&
       mapEquals(other.bySourceName, bySourceName);
@@ -173,6 +193,7 @@ final class KinetoSounds {
   @override
   int get hashCode => Object.hash(
         timeline,
+        iosAudioSession,
         Object.hashAllUnordered(byEventId.entries.map(_entryHash)),
         Object.hashAllUnordered(byName.entries.map(_entryHash)),
         Object.hashAllUnordered(bySourceName.entries.map(_entryHash)),

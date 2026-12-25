@@ -7,6 +7,10 @@ async function ensureModule() {
       containEngineErrors(module.KinetoWasmPlayer);
       return module;
     });
+    // A connection that dropped is worth another try.
+    modulePromise.catch(() => {
+      modulePromise = null;
+    });
   }
   return modulePromise;
 }
@@ -37,6 +41,8 @@ function containEngineErrors(Player) {
         if (!(error instanceof WebAssembly.RuntimeError)) throw error;
         const stopped = new Error(`Kineto player stopped after an internal error: ${error.message}`);
         stopped.cause = error;
+        stopped.name = "KinetoError";
+        stopped.status = "internalError";
         failures.set(this, stopped);
         // Its memory cannot be given back; keep the collector from trying.
         this.__destroy_into_raw?.();
@@ -52,33 +58,7 @@ globalThis.__kinetoRuntimeBridge = {
     const module = await ensureModule();
     return new module.KinetoWasmPlayer(bytes);
   },
-  advance(player, deltaSeconds) {
-    player.advance(deltaSeconds);
-  },
-  setBool(player, stateMachineId, inputName, value) {
-    player.setBool(stateMachineId, inputName, value);
-  },
-  setTrigger(player, stateMachineId, inputName) {
-    player.setTrigger(stateMachineId, inputName);
-  },
-  activeState(player, stateMachineId) {
-    return player.activeState(stateMachineId) ?? null;
-  },
-  activeTransition(player, stateMachineId) {
-    return player.activeTransition(stateMachineId) ?? null;
-  },
-  transitionProgress(player, stateMachineId) {
-    return player.transitionProgress(stateMachineId);
-  },
-  hitTestDocumentPoint(player, x, y) {
-    return player.hitTestDocumentPoint(x, y) ?? null;
-  },
-  renderToCanvas(player, canvasId) {
-    player.renderToCanvas(canvasId);
-  },
-  dispose(player) {
-    player.free();
-  },
 };
 
-await ensureModule();
+// Ahead of the first player, which reports the failure if there is one.
+ensureModule().catch(() => {});

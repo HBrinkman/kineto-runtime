@@ -39,10 +39,11 @@ let package = Package(
             name: "KinetoRuntimeTests",
             dependencies: ["KinetoRuntime"],
             // A real `.kvk`, so the introspection tests parse what the engine
-            // actually emits rather than a hand-written string (issue #111).
+            // actually emits rather than a hand-written string.
             resources: [
                 .copy("Fixtures/pointer_binding.kvk"),
                 .copy("Fixtures/hover.kvk"),
+                .copy("Fixtures/sounds_demo.kvk"),
                 .copy("Fixtures/background_half.kvk"),
                 .copy("Fixtures/background_opaque.kvk"),
                 .copy("Fixtures/background_off.kvk"),

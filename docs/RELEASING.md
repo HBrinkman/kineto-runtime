@@ -74,17 +74,21 @@ does not run anything.
 
 ### Release steps (not yet done)
 
-1. From a clean checkout of the release commit:
-   `scripts/package_swift.sh --check-reproducible`, then
-   `tool/test_swift_consumer.sh`.
-2. Create the tag and a release in the GitHub repository, and upload
-   `build/dist/swift/KinetoRuntimeC.xcframework.zip` unchanged as a release
-   asset. SwiftPM needs a semantic-version tag (`0.1.0`, or `v0.1.0`).
-3. Commit the `releasedBinary` value in `Package.swift` with the asset's https
-   download URL and the checksum (`scripts/package_swift.sh --asset-url <url>`
-   prints the exact lines). The tag must point at a commit whose manifest has
-   both: a tag created before step 3 resolves to the locally built path and
-   will not link for consumers.
+The checksum has to be in the tagged commit, so it comes first and the tag last.
+
+1. On a clean checkout of the commit to release: `scripts/package_swift.sh
+   --check-reproducible`, then `tool/test_swift_consumer.sh`.
+2. The download URL is known before the release exists:
+   `https://github.com/HBrinkman/kineto-runtime/releases/download/<version>/KinetoRuntimeC.xcframework.zip`.
+   `scripts/package_swift.sh --asset-url <url>` prints the `releasedBinary` lines
+   for `Package.swift`. Commit those on a release branch and nothing else: the zip
+   must stay the one step 1 built.
+3. Tag that commit with the version (`0.1.0`; SwiftPM needs a semantic version) and
+   push the tag. Make a **draft** release on it, upload
+   `build/dist/swift/KinetoRuntimeC.xcframework.zip` unchanged, and publish the
+   draft right away: until then the tag resolves but the download fails.
+   A branch that keeps the released manifest cannot build the engine from source,
+   so do not merge it into `main`.
 4. From a machine without this checkout, add
    `.package(url: "https://github.com/HBrinkman/kineto-runtime.git", exact: "<version>")`
    and run `tool/test_swift_consumer.sh`-style builds against it.

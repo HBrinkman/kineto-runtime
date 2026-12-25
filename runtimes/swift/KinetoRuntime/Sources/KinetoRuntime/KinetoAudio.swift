@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// Runtime audio for state-machine sounds (issue #111).
+/// Runtime audio for state-machine sounds.
 ///
 /// A `.kvk` carries no audio bytes — it names the sounds a machine can fire,
 /// and the app ships the files. So playback here is two halves: a
@@ -31,12 +31,16 @@ public protocol KinetoSound: AnyObject {
     /// means "cannot tell", and the timeline then leaves it alone rather than
     /// seeking blind.
     var currentPosition: TimeInterval? { get }
+    /// Whether the sound played to its end, when the implementation can say. One
+    /// that cannot is kept until ``KinetoAudioDirector/stopAll()``.
+    var isFinished: Bool? { get }
 }
 
 public extension KinetoSound {
     func setVolume(_ volume: Double) {}
     func seek(to position: TimeInterval) {}
     var currentPosition: TimeInterval? { nil }
+    var isFinished: Bool? { nil }
 }
 
 /// Makes sounds from files.
@@ -46,21 +50,37 @@ public protocol KinetoSoundFactory {
     func makeSound(for url: URL) -> KinetoSound?
 }
 
-extension AVAudioPlayer: KinetoSound {
-    public func play() {
-        _ = (self as AVAudioPlayer).play() as Bool
+/// `AVAudioPlayer` as a ``KinetoSound``. A wrapper, not a conformance: that would
+/// add a second `play()` to every `AVAudioPlayer` in the host app.
+private final class KinetoAVAudioSound: KinetoSound {
+    private let player: AVAudioPlayer
+
+    init(_ player: AVAudioPlayer) {
+        self.player = player
     }
 
-    public func setVolume(_ volume: Double) {
-        self.volume = Float(volume)
+    func play() {
+        player.play()
     }
 
-    public func seek(to position: TimeInterval) {
-        currentTime = position
+    func stop() {
+        player.stop()
     }
 
-    public var currentPosition: TimeInterval? {
-        currentTime
+    func setVolume(_ volume: Double) {
+        player.volume = Float(volume)
+    }
+
+    func seek(to position: TimeInterval) {
+        player.currentTime = position
+    }
+
+    var currentPosition: TimeInterval? {
+        player.currentTime
+    }
+
+    var isFinished: Bool? {
+        !player.isPlaying
     }
 }
 
@@ -73,7 +93,7 @@ public struct KinetoAVAudioSoundFactory: KinetoSoundFactory {
             return nil
         }
         player.prepareToPlay()
-        return player
+        return KinetoAVAudioSound(player)
     }
 }
 
@@ -209,17 +229,20 @@ public final class KinetoAudioDirector {
         library: KinetoAudioLibrary = KinetoAudioLibrary(),
         factory: KinetoSoundFactory = KinetoAVAudioSoundFactory()
     ) {
-        self.catalogue = Dictionary(uniqueKeysWithValues: events.map { ($0.id, $0) })
+        // A document can name an id twice; that must not stop the app.
+        self.catalogue = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.library = library
         self.factory = factory
     }
 
-    /// Builds a director for `player`, reading its catalogue.
+    /// Builds a director for `player`, reading its catalogue. What fired before
+    /// anything could be heard is dropped, not played late.
     public convenience init(
         player: KinetoPlayer,
         library: KinetoAudioLibrary = KinetoAudioLibrary(),
         factory: KinetoSoundFactory = KinetoAVAudioSoundFactory()
     ) {
+        _ = player.takeFiredAudioEvents()
         self.init(events: player.audioEvents(), library: library, factory: factory)
     }
 
@@ -276,15 +299,9 @@ public final class KinetoAudioDirector {
 
     /// Drops finished sounds, so a long session does not accumulate players.
     ///
-    /// Only `AVAudioPlayer` can answer "are you still going"; a substituted
-    /// factory's sounds are left to ``stopAll()``.
+    /// A sound that cannot say whether it finished is left to ``stopAll()``.
     public func collectFinished() {
-        playing.removeAll { sound in
-            guard let player = sound as? AVAudioPlayer else {
-                return false
-            }
-            return !player.isPlaying
-        }
+        playing.removeAll { $0.isFinished == true }
     }
 }
 
@@ -319,7 +336,7 @@ public enum KinetoAudioSession {
 
 // MARK: - Timeline audio
 
-/// Keeps the timeline's soundtrack in step with the playhead (issue #111).
+/// Keeps the timeline's soundtrack in step with the playhead.
 ///
 /// The state-machine director plays one-shots: something fired, play it once,
 /// forget it. A timeline clip is the opposite — it is *continuous*, it has a
@@ -347,7 +364,7 @@ public final class KinetoTimelineAudio {
     /// A host that stops playback needs the silence to stick. `stopAll()` on
     /// its own does not: the next `sync` sees the same clip still audible and
     /// starts it again, so "stop" lasted until the next frame — which is
-    /// exactly how it behaved in the reference app (issue #111).
+    /// exactly how it behaved in the reference app.
     public var isEnabled = true
 
     public var library: KinetoAudioLibrary
@@ -394,11 +411,11 @@ public final class KinetoTimelineAudio {
             silence()
             return
         }
-        let wanted = Dictionary(uniqueKeysWithValues: clips.map { ($0.trackID, $0) })
+        let wanted = Set(clips.map(\.trackID))
 
         // Anything no longer audible stops — a clip that ended, a playhead
         // that jumped away, a document that changed.
-        for (trackID, voice) in voices where wanted[trackID] == nil {
+        for (trackID, voice) in voices where !wanted.contains(trackID) {
             voice.stop()
             voices.removeValue(forKey: trackID)
             onStop?(trackID)

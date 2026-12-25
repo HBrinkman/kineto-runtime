@@ -9,7 +9,11 @@ this repository contains only the runtime.
 
 ## Status
 
-**Pre-release source baseline (2026-12-01).** The Flutter package manifest declares 0.1.0-dev.1 and this source checkout is not itself publishable. The staging script builds the distribution package. GitHub Releases was empty at the audit; this does not establish whether an independent pub.dev upload happened. The website repository describes a Flutter prerelease on pub.dev, but the registry could not be independently accessed during this audit. Verify [pub.dev package](https://pub.dev/packages/kineto_runtime) and [GitHub Releases](https://github.com/HBrinkman/kineto-runtime/releases) before claiming install availability.
+**Pre-release.** Nothing here has been released from this repository yet: use it from
+a clone (see below). The packages are at version 0.1.0-dev.1, and nothing has been tested on
+a physical device. Before relying on a published package, check
+[pub.dev](https://pub.dev/packages/kineto_runtime) and
+[GitHub Releases](https://github.com/HBrinkman/kineto-runtime/releases).
 
 Use [platform support](docs/PLATFORM_SUPPORT.md) for evidence levels, not a marketing support claim. See [releasing](docs/RELEASING.md) for package staging and distribution verification. APIs may change.
 

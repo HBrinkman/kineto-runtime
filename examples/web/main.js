@@ -65,7 +65,8 @@ function control(machine, input, player) {
     field.checked = input.defaultBool;
     field.onchange = () => set(() => player.setBool(machine.id, input.name, field.checked));
   } else {
-    Object.assign(field, { type: "range", min: 0, max: 1, step: 0.01, value: input.defaultNumber });
+    // The gallery's numbers all run from -1 or 0 to 1.
+    Object.assign(field, { type: "range", min: -1, max: 1, step: 0.01, value: input.defaultNumber });
     value.textContent = Number(input.defaultNumber).toFixed(2);
     field.oninput = () => {
       value.textContent = field.valueAsNumber.toFixed(2);

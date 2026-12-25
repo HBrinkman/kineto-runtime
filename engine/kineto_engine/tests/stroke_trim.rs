@@ -1,4 +1,4 @@
-//! Stroke trim (issue #158): which span of an outline a trimmed stroke draws.
+//! Stroke trim: which span of an outline a trimmed stroke draws.
 //!
 //! The windows are checked against `test/fixtures/stroke_trim_windows.txt`,
 //! the same table the editor's Dart and Swift tests read, so the runtime and

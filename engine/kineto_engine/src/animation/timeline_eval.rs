@@ -8,7 +8,7 @@ use crate::format::{AnimatedPropertyKind, Animation, KeyframeInterpolationKind};
 /// The morph is one complete vertex snapshot, the way the editor stores it
 /// (`KeyframeValue.path`). It used to have no representation here at all: a
 /// `pathData` track exported as a `PositionX` of 0.0, so a morphing shape
-/// teleported to x=0 instead of changing shape (issue #111).
+/// teleported to x=0 instead of changing shape.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
     Scalar(f64),
@@ -59,7 +59,7 @@ impl NodeOverrides {
 
 /// Every key `property_key` can produce, so a key that has been through a
 /// `String` (the layer blend seam works on owned keys) can be mapped back to
-/// the `&'static str` `NodeOverrides` stores (issue #98).
+/// the `&'static str` `NodeOverrides` stores.
 pub const PROPERTY_KEYS: [&str; 40] = [
     "positionX",
     "positionY",

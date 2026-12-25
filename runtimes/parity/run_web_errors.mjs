@@ -21,13 +21,34 @@ assert.notEqual(pointer, 0);
 broken.free();
 broken.free();
 
+assert.throws(() => broken.play(), { name: "KinetoError", status: "internalError" });
+
 const next = new KinetoWasmPlayer(sample);
 next.advance(0.1);
 assert.throws(() => next.pointerEvent("sideways", 0, 0), (error) => !stopped.test(String(error)));
 next.advance(0.1); // an ordinary error stops nothing
 next.free();
 
-assert.throws(() => new KinetoWasmPlayer(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])));
+// Every failure is an Error that names its kind, as on the other platforms.
+const refused = (call, status, message) =>
+  assert.throws(call, (error) => {
+    assert.ok(error instanceof Error, `${error}`);
+    assert.equal(error.name, "KinetoError");
+    assert.equal(error.status, status);
+    assert.match(error.message, message);
+    return true;
+  });
+const sounds = new KinetoWasmPlayer(
+  readFileSync(resolve(root, "engine/kineto_engine/tests/fixtures/sounds_demo.kvk")),
+);
+refused(() => new KinetoWasmPlayer(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), "loadFailed", /./);
+refused(() => new KinetoWasmPlayer(new Uint8Array()), "loadFailed", /./);
+refused(() => sounds.setBool("machine-button", "press", true), "invalidArgument", /is a trigger, not a bool/);
+refused(() => sounds.setTrigger("machine-button", "nope"), "invalidArgument", /Unknown input name/);
+refused(() => sounds.selectAnimation("nope"), "invalidArgument", /Unknown animation id/);
+refused(() => sounds.transitionProgress("nope"), "invalidArgument", /Unknown state machine/);
+assert.equal(sounds.transitionProgress("machine-button"), 0);
+sounds.free();
 
 // The Flutter bridge carries the same guard.
 const guard = (path) =>

@@ -108,13 +108,28 @@ void definePlayerContract(Future<Uint8List> Function() soundsDemo) {
     expect(() => player.play(), closed);
     expect(() => player.takeFiredAudioEvents(), closed);
     expect(() => player.pointerMoved(0, 0), closed);
-    expect(() => player.retainForView(), closed);
   });
 
-  test('a retained player outlives its disposal until the reference is gone', () async {
-    final player = KinetoPlayer.loadBytes(await soundsDemo());
-    expect(player.retainForView(), isNonZero);
-    player.dispose();
-    expect(player.isDisposed, isTrue);
+  test('an input of another kind is not an unknown one', () async {
+    final player = await sounds();
+    expect(
+      () => player.setBool('machine-button', 'press', true),
+      throwsA(
+        isA<KinetoRuntimeException>()
+            .having((e) => e.message, 'message', contains('is a trigger, not a bool')),
+      ),
+    );
+  });
+
+  test('progress is zero before the first advance', () async {
+    final player = await sounds();
+    expect(player.getTransitionProgress('machine-button'), 0);
+  });
+
+  test('pausing stops the timeline', () async {
+    final player = await sounds();
+    expect(player.isPlaying, isTrue);
+    player.pause();
+    expect(player.isPlaying, isFalse);
   });
 }

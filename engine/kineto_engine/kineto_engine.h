@@ -40,6 +40,10 @@ typedef enum KinetoStatus {
 
 typedef struct KinetoPlayerHandle KinetoPlayerHandle;
 
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
 /**
  * Load a `.kvk` FlatBuffer into an opaque runtime player.
  *
@@ -51,8 +55,11 @@ typedef struct KinetoPlayerHandle KinetoPlayerHandle;
  * A call that hits an internal error returns a failure status, and every later
  * call on that player does too; `kineto_last_error_message` says what happened.
  *
- * Returns null on failure. When `out_status` is non-null, it receives a
- * `KinetoStatus` value.
+ * The player starts out playing its first clip; `kineto_pause` stops the
+ * timeline. Nothing moves until `kineto_advance`.
+ *
+ * Returns null on failure, and `kineto_load_last_error_message` says why. When
+ * `out_status` is non-null, it receives a `KinetoStatus` value.
  *
  * # Safety
  *
@@ -61,6 +68,14 @@ typedef struct KinetoPlayerHandle KinetoPlayerHandle;
 struct KinetoPlayerHandle *kineto_load(const uint8_t *bytes,
                                        uintptr_t len,
                                        enum KinetoStatus *out_status);
+
+/**
+ * Why the last `kineto_load` on this thread failed. Empty when it did not.
+ *
+ * Kept per thread, like `errno`: ask on the thread that loaded. The pointer is
+ * valid until the next `kineto_load` there.
+ */
+const char *kineto_load_last_error_message(void);
 
 /**
  * Advance the player by `dt` seconds and cache the evaluated frame.
@@ -183,7 +198,7 @@ enum KinetoStatus kineto_set_bool(struct KinetoPlayerHandle *player,
  * through `kineto_pointer_moved`.
  *
  * Whatever listens there drives its input — the host does not need to know
- * which input, or that there is a state machine at all (issue #74).
+ * which input, or that there is a state machine at all.
  * `fired_count`, when non-null, receives the number of listeners that fired.
  *
  * # Safety
@@ -203,7 +218,7 @@ enum KinetoStatus kineto_pointer_event(struct KinetoPlayerHandle *player,
  * A move is continuous input, not a discrete event: it drives whatever reads
  * the pointer continuously — following targets, extent-dragged bindings,
  * pointer-sourced inputs. Without it a following target only updates on tap,
- * so "look at my finger" means "look where I last tapped" (issue #111).
+ * so "look at my finger" means "look where I last tapped".
  *
  * It also moves the engine's hover set, so it is the one call that fires
  * Pointer Enter and Exit listeners as the pointer crosses a subject's edge.
@@ -211,11 +226,17 @@ enum KinetoStatus kineto_pointer_event(struct KinetoPlayerHandle *player,
  * button down, then `kineto_pointer_event(Exit)` when a touch lifts or the
  * pointer leaves the view.
  *
+ * `fired_count`, when non-null, receives how many Enter and Exit listeners fired.
+ *
  * # Safety
  *
- * `player` must be a handle from `kineto_load`.
+ * `player` must be a handle from `kineto_load`. `fired_count` must be null or a
+ * valid, writable pointer.
  */
-enum KinetoStatus kineto_pointer_moved(struct KinetoPlayerHandle *player, double x, double y);
+enum KinetoStatus kineto_pointer_moved(struct KinetoPlayerHandle *player,
+                                       double x,
+                                       double y,
+                                       uint32_t *fired_count);
 
 /**
  * Convert a point on the drawable into document space.
@@ -241,7 +262,7 @@ enum KinetoStatus kineto_document_point(struct KinetoPlayerHandle *player,
 
 /**
  * Writes the artboard background the surface clears to as four straight
- * (not premultiplied) RGBA bytes (issue #233). `0, 0, 0, 0` means
+ * (not premultiplied) RGBA bytes. `0, 0, 0, 0` means
  * transparent: no background, or a fully clear one.
  *
  * # Safety
@@ -252,11 +273,11 @@ enum KinetoStatus kineto_document_point(struct KinetoPlayerHandle *player,
 enum KinetoStatus kineto_background_color(struct KinetoPlayerHandle *player, uint8_t *out_rgba);
 
 /**
- * Set a number state-machine input to a normalised `0..1` value.
+ * Set a number state-machine input, in the units its author chose.
  *
- * This is the pointer entry point: a host that tracks a mouse or finger
- * normalises the coordinate against its own viewport and pushes it here, once
- * per axis. Values outside `0..1` are clamped where they are read.
+ * The value is kept as given. A blend state compares it with its own thresholds,
+ * which can lie anywhere; a property bound to the input reads it as `0..1` and
+ * clamps it to that.
  *
  * # Safety
  *
@@ -318,15 +339,15 @@ uintptr_t kineto_get_active_transition(const struct KinetoPlayerHandle *player,
 /**
  * Return transition progress in `[0, 1]` for a state machine.
  *
- * Returns 0 when no transition is active. `out_status` receives
- * `InvalidArgument` for invalid arguments or unknown state machines.
+ * Returns 0 when no transition is active, before the first `kineto_advance` for
+ * instance. `out_status` receives `InvalidArgument` for an unknown state machine.
  *
  * # Safety
  *
  * `player` must be a pointer returned by `kineto_load`. `state_machine_id`
  * must be a valid null-terminated UTF-8 string.
  */
-double kineto_get_transition_progress(const struct KinetoPlayerHandle *player,
+double kineto_get_transition_progress(struct KinetoPlayerHandle *player,
                                       const char *state_machine_id,
                                       enum KinetoStatus *out_status);
 
@@ -363,7 +384,7 @@ const char *kineto_last_error_message(const struct KinetoPlayerHandle *player);
  * Take the sounds fired since the last call, as newline-joined event ids.
  *
  * A `.kvk` carries no audio bytes: the runtime reports *which* sound fired
- * and the host plays whatever it ships for that event (issue #111). Draining,
+ * and the host plays whatever it ships for that event. Draining,
  * so a host that polls every frame is never handed the same firing twice, and
  * never de-duplicated — the same sound twice is two firings.
  *
@@ -397,7 +418,7 @@ const char *kineto_audio_events(struct KinetoPlayerHandle *player);
  * The document's state machines, as newline-joined `id\tname` records.
  *
  * Introspection for a host that shows a document rather than driving a known
- * one (issue #111). The pointer remains valid until the next call to this
+ * one. The pointer remains valid until the next call to this
  * function for the same player, or until `kineto_destroy`.
  *
  * # Safety
@@ -432,8 +453,7 @@ const char *kineto_animations(struct KinetoPlayerHandle *player);
 
 /**
  * The timeline audio that should be sounding right now, as newline-joined
- * `track_id\tasset_id\tfile_name\tsource_position\tvolume` records
- * (issue #111).
+ * `track_id\tasset_id\tfile_name\tsource_position\tvolume` records.
  *
  * Poll it after each `kineto_advance`: a host starts a player for a track
  * that appears, stops one that disappears, and seeks when the position drifts
@@ -450,10 +470,10 @@ const char *kineto_animations(struct KinetoPlayerHandle *player);
 const char *kineto_active_audio_clips(struct KinetoPlayerHandle *player);
 
 /**
- * Start playback of the active animation clip (issue #111).
+ * Start or resume the active animation clip. A new player is already playing.
  *
- * Without this the timeline never advances, so a clip's audio has no playhead
- * to follow — `kineto_advance` only moves time while the player is playing.
+ * This is the timeline's own switch. State machines go on whenever
+ * `kineto_advance` is called, playing or paused.
  *
  * # Safety
  *
@@ -462,13 +482,23 @@ const char *kineto_active_audio_clips(struct KinetoPlayerHandle *player);
 enum KinetoStatus kineto_play(struct KinetoPlayerHandle *player);
 
 /**
- * Pause playback, leaving the playhead where it is.
+ * Pause the timeline, leaving the playhead where it is. State machines go on;
+ * to freeze everything, stop calling `kineto_advance`.
  *
  * # Safety
  *
  * `player` must be a pointer returned by `kineto_load`.
  */
 enum KinetoStatus kineto_pause(struct KinetoPlayerHandle *player);
+
+/**
+ * Whether the timeline is playing. False for a null player.
+ *
+ * # Safety
+ *
+ * `player` must be null or a pointer returned by `kineto_load`.
+ */
+bool kineto_is_playing(const struct KinetoPlayerHandle *player);
 
 /**
  * Make `animation_id` the active clip, rewinding to its start.
@@ -483,7 +513,7 @@ enum KinetoStatus kineto_select_animation(struct KinetoPlayerHandle *player,
 
 /**
  * Every audio file the document refers to, as newline-joined
- * `asset_id\tfile_name\tduration` records (issue #111).
+ * `asset_id\tfile_name\tduration` records.
  *
  * A `.kvk` names its audio and carries none of it, so this is how a host
  * knows what to ask the user for — before anything is bound and before
@@ -542,6 +572,8 @@ enum KinetoStatus kineto_retain(struct KinetoPlayerHandle *player);
  */
 void kineto_destroy(struct KinetoPlayerHandle *player);
 
-extern int32_t __android_log_write(int32_t priority, const char *tag, const char *text);
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
 
 #endif  /* KINETO_ENGINE_H */

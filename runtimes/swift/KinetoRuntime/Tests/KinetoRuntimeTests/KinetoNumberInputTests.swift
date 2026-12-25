@@ -1,7 +1,7 @@
 import XCTest
 @testable import KinetoRuntime
 
-/// Issue #238 — what a number input does on the Swift runtime, against a real
+/// What a number input does on the Swift runtime, against a real
 /// `.kvk` (the same `pointer_binding` document the web parity harness drives).
 ///
 /// The Swift API exposes no override read-back, so these tests prove the host

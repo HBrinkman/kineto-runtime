@@ -1,4 +1,4 @@
-//! The Rust half of the shared blend fixture (issue #96).
+//! The Rust half of the shared blend fixture.
 //!
 //! `test/domain/animation/blend_fixture_test.dart` runs the same file through
 //! the Dart implementation. Adding a case constrains both sides at once,

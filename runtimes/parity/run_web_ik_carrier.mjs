@@ -207,7 +207,7 @@ function checkPointer(player, { id, worldSpace }) {
   player.advance(1);
   checkPose(player, `${id} before pointer`, turnedGoal, [80, 100]);
   // The 320x240 artboard fits an 800x480 surface at scale 2, with an 80px left margin.
-  const point = Array.from(player.documentPoint(300, 280, 800, 480));
+  const point = Array.from(player.documentPoint(800, 480, 300, 280));
   checkPoint(`${id} document point`, point, [110, 140]);
   assert(point.length === 2 && point.every(Number.isFinite), `${id}: invalid document point`);
   player.pointerEvent("down", ...point);

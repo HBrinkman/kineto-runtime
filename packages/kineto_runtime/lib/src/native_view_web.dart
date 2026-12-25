@@ -7,44 +7,15 @@ import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
 import 'kineto_audio_core.dart';
+import 'kineto_player.dart';
 import 'kineto_player_web.dart';
 import 'kineto_sounds.dart';
 import 'kineto_web_audio.dart';
 import 'kineto_web_codec.dart';
+import 'native_view.dart';
 
-const String kinetoRuntimeViewType = 'kineto/runtime_player';
-
-/// Plays a [KinetoPlayer] on a `<canvas>` and delivers pointer input to it.
-///
-/// Takes all the space it is given, like the native platform views; the wasm
-/// fits the artboard inside it (contain, the background filling the
-/// letterbox). The canvas has one pixel per device pixel. Pointer input is read
-/// on the Flutter side, the same code path as iOS and Android.
-final class KinetoPlayerView extends StatefulWidget {
-  const KinetoPlayerView({
-    super.key,
-    required this.player,
-    this.autoplay = true,
-    this.onPointerEvent,
-    this.sounds,
-  });
-
-  final KinetoPlayer player;
-  final bool autoplay;
-
-  /// With the number of listeners a pointer event fired. Without [sounds],
-  /// pump audio from here.
-  final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
-
-  /// The files to play for the document's sounds, through the browser's audio
-  /// (one `HTMLAudioElement` per voice). Null plays nothing and leaves every
-  /// firing to the host. Browsers stay silent until the page has had a user
-  /// gesture.
-  final KinetoSounds? sounds;
-
-  @override
-  State<KinetoPlayerView> createState() => _KinetoPlayerViewState();
-}
+State<KinetoPlayerView> createKinetoPlayerViewState() =>
+    _KinetoPlayerViewState();
 
 final class _KinetoPlayerViewState extends State<KinetoPlayerView>
     with SingleTickerProviderStateMixin {
@@ -64,7 +35,6 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView>
 
   /// Where the active press started, in document space.
   Offset? _pressPoint;
-  bool _hoverUnsupported = false;
 
   _ViewAudio? _audio;
 
@@ -84,7 +54,6 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView>
     }
     if (playerChanged) {
       _abandonPress(oldWidget.player);
-      _hoverUnsupported = false;
       _error = null;
       _renderNow();
     }
@@ -123,10 +92,11 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView>
       return;
     }
     try {
-      player.advance(delta.clamp(0.0, 0.05).toDouble());
+      final step = delta.clamp(0.0, 0.05).toDouble();
+      player.advance(step);
       _audio?.afterAdvance(player);
       _render();
-      _writeSmokePlaybackState(player.debugCurrentTime);
+      if (_isSmokeTest) _reportProgress(step);
     } on Object catch (error) {
       _fail(error);
     }
@@ -151,7 +121,7 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView>
       canvas.width = backing.width;
       canvas.height = backing.height;
     }
-    widget.player.renderToCanvasElement(canvas, _canvasId);
+    (widget.player as WebKinetoPlayer).renderToCanvasElement(canvas);
   }
 
   /// Renders outside the loop: a paused view after a resize or a touch.
@@ -267,16 +237,12 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView>
   }
 
   void _moved(PointerEvent event) {
-    if (_hoverUnsupported) return;
     try {
       final point = _documentPoint(event);
       if (point == null) return;
       widget.player.pointerMoved(point.dx, point.dy);
       _audio?.pumpFired(widget.player);
       if (!_ticker.isActive) _renderNow();
-    } on UnsupportedError {
-      // A pkg built before `pointerMoved`: taps still work, hover cannot.
-      _hoverUnsupported = true;
     } on Object catch (error) {
       _fail(error);
     }
@@ -351,6 +317,8 @@ final class _ViewAudio {
 
   static _ViewAudio? create(KinetoPlayer player, KinetoSounds? sounds) {
     if (sounds == null || player.isDisposed) return null;
+    // What fired before anything could be heard is not played late.
+    player.takeFiredAudioEvents();
     final factory = KinetoWebAudioFactory();
     KinetoAudioDirector? director;
     try {
@@ -365,7 +333,7 @@ final class _ViewAudio {
     }
     final reported = <String>{};
     final timeline =
-        sounds.timeline && player.supportsCapability('activeAudioClips')
+        sounds.timeline
             ? (KinetoTimelineAudio(sounds: sounds, factory: factory.call)
               ..onMissingFile = (clip) {
                 if (reported.add(clip.trackId)) {
@@ -402,12 +370,19 @@ final class _ViewAudio {
   }
 }
 
-void _writeSmokePlaybackState(double currentTime) {
-  final previousTicks = globalContext.getProperty<JSNumber?>(
-    '__kinetoRuntimeAutoplayTicks'.toJS,
-  );
-  final ticks = (previousTicks?.toDartDouble ?? 0) + 1;
-  globalContext.setProperty('__kinetoRuntimeAutoplayTicks'.toJS, ticks.toJS);
-  globalContext.setProperty(
-      '__kinetoRuntimeCurrentTime'.toJS, currentTime.toJS);
+/// Set by `runtimes/parity/run_flutter_web_smoke.mjs`, which reads the progress
+/// from outside the app.
+const _isSmokeTest = bool.fromEnvironment('kineto.smoke');
+
+void _reportProgress(double step) {
+  for (final (name, amount) in [
+    ('__kinetoRuntimeAutoplayTicks', 1.0),
+    ('__kinetoRuntimeCurrentTime', step),
+  ]) {
+    final total = globalContext.getProperty<JSNumber?>(name.toJS);
+    globalContext.setProperty(
+      name.toJS,
+      ((total?.toDartDouble ?? 0) + amount).toJS,
+    );
+  }
 }

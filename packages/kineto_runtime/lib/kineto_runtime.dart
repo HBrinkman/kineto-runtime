@@ -3,5 +3,4 @@ library;
 
 export 'src/kineto_player.dart';
 export 'src/kineto_sounds.dart';
-export 'src/kvk_player.dart';
 export 'src/native_view.dart';

@@ -13,13 +13,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 flatbuffers = "25.12.19"
-# issue #111: image nodes ship their PNG bytes in every .kvk and were never
+# Image nodes ship their PNG bytes in every .kvk and were never
 # drawn. Decoding needs a real PNG reader; the png crate is pure Rust, so it
 # builds for every target the engine already ships to, wasm included. Not
 # behind the vello feature: the render scene carries decoded pixels whatever
 # backend consumes it, and a test of the decode should not need a GPU crate.
 png = "0.17"
-# issue #111: text nodes exported and never drew, for want of a font. vello
+# Text nodes exported and never drew, for want of a font. vello
 # already depends on skrifa to rasterise glyphs; the engine needs it directly
 # to map characters to glyph ids and to read advances for layout. Like png,
 # not behind the vello feature: laying text out is backend-independent, and a
@@ -41,7 +41,7 @@ vello = { version = "0.9.0", optional = true, default-features = false }
 # The same kurbo vello re-exports (0.13), so nothing new is compiled for vello.
 kurbo = { version = "0.13", optional = true }
 wasm-bindgen = { version = "0.2.105", optional = true }
-# issue #111: the web runtime hands the page an array of fired sound ids and
+# The web runtime hands the page an array of fired sound ids and
 # a list of the document's sounds, both built with js-sys types.
 js-sys = { version = "0.3.82", optional = true }
 web-sys = { version = "0.3.82", optional = true, features = ["CanvasGradient", "CanvasRenderingContext2d", "CanvasWindingRule", "Document", "Element", "HtmlCanvasElement", "ImageData", "Path2d", "Window"] }

@@ -1,4 +1,4 @@
-//! The value-level evaluation seam (issue #96) — the runtime half.
+//! The value-level evaluation seam — the runtime half.
 //!
 //! Mirrors `lib/src/domain/animation/blend_layers.dart` rule for rule. Both
 //! sides are checked against the same fixture,

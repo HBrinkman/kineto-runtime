@@ -57,6 +57,20 @@ player.dispose();
 ```
 
 `KinetoPlayer.loadBytesAsync(bytes)` loads from memory on every platform.
+Calls throw a `KinetoRuntimeException` with a `status` and the engine's reason.
+A number input takes the value its author chose; only a property bound to it is
+limited to 0 to 1.
+
+A `.kvk` names its sounds and carries none. Ship the files as assets:
+
+```dart
+player.asWidget(sounds: KinetoSounds.fromAssets(['assets/sounds/pop.wav']));
+```
+
+On iOS the package leaves the app's audio session alone. Pass
+`iosAudioSession: KinetoIosAudioSession.playback` to be heard with the ring switch
+off.
+
 The `example/` app plays a bundled document.
 
 ## Known limits
@@ -64,10 +78,8 @@ The `example/` app plays a bundled document.
 - The iOS simulator cannot draw with this renderer (it lacks the indirect
   execution vello needs): logic, touch and lifecycle run, pixels do not.
 - Android: a transparent document shows black (`SurfaceView` is opaque).
-- Web: rendering is a Canvas 2D fallback; `pointerMoved`, state-machine and
-  input listing, `selectAnimation` and `pause` are not implemented yet.
-- Audio: a `.kvk` carries no audio bytes. The player reports which sound
-  fired; playing it is up to the app.
+- Web: rendering uses Canvas 2D. `KinetoPlayer.loadBytes` cannot work there,
+  because the engine loads asynchronously; use `loadBytesAsync` or `loadAsset`.
 
 ## Licenses
 

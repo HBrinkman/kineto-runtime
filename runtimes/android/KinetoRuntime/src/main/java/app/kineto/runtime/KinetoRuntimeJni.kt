@@ -8,6 +8,9 @@ internal object KinetoRuntimeJni {
     }
 
     @JvmStatic external fun nativeLoad(bytes: ByteArray, outStatus: IntArray): Long
+    /** Why the last [nativeLoad] on this thread failed. */
+    @JvmStatic external fun nativeLoadLastError(): String
+    @JvmStatic external fun nativeIsPlaying(handle: Long): Boolean
     @JvmStatic external fun nativeDestroy(handle: Long)
     @JvmStatic external fun nativeRetain(handle: Long): Int
     @JvmStatic external fun nativeAdvance(handle: Long, deltaSeconds: Double): Int

@@ -1,4 +1,4 @@
-//! Issue #74: groups carry what is inside them — artwork, hit areas, targets.
+//! Groups carry what is inside them — artwork, hit areas, targets.
 
 use std::collections::HashMap;
 
@@ -115,7 +115,7 @@ fn build_doc(group_x: f32, group_scale: f32) -> Vec<u8> {
     let targets = fbb.create_vector(&[target]);
 
     // A two-bone rig rooted in the same group: only the root names it, and FK
-    // carries the child off the root (issue #74).
+    // carries the child off the root.
     let root_id = fbb.create_string("bone-root");
     let root_group = fbb.create_string("group");
     let root = Bone::create(

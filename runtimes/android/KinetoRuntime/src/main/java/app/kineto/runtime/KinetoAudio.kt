@@ -10,7 +10,7 @@ import java.io.IOException
 import java.security.MessageDigest
 
 // Runtime audio for state-machine sounds and timeline clips: the Android half of
-// what `KinetoAudio.swift` does on iOS (issue #111, runtime parity plan part G).
+// what `KinetoAudio.swift` does on iOS.
 //
 // A `.kvk` carries no audio bytes. It names the sounds a machine can fire and the
 // files its timeline clips were authored against, and the app ships the files. So
@@ -204,12 +204,20 @@ class KinetoAudioDirector(
     var library: KinetoAudioLibrary = KinetoAudioLibrary(),
     private val factory: KinetoSoundFactory,
 ) {
-    /** Builds a director for [player], reading its catalogue, playing through MediaPlayer. */
+    /**
+     * Builds a director for [player], reading its catalogue, playing through
+     * MediaPlayer. What fired before anything could be heard is dropped, not played
+     * late.
+     */
     constructor(
         context: Context,
         player: KinetoPlayer,
         library: KinetoAudioLibrary = KinetoAudioLibrary(),
-    ) : this(player.audioEvents(), library, KinetoMediaPlayerSoundFactory(context))
+    ) : this(
+        player.also { it.takeFiredAudioEvents() }.audioEvents(),
+        library,
+        KinetoMediaPlayerSoundFactory(context),
+    )
 
     /** Why a firing made no sound. */
     sealed class Miss {

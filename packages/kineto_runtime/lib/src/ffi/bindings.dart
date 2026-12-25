@@ -125,12 +125,17 @@ typedef KinetoPointerMovedNative = ffi.Int32 Function(
   ffi.Pointer<ffi.Void>,
   ffi.Double,
   ffi.Double,
+  ffi.Pointer<ffi.Uint32>,
 );
 typedef KinetoPointerMovedDart = int Function(
   ffi.Pointer<ffi.Void>,
   double,
   double,
+  ffi.Pointer<ffi.Uint32>,
 );
+
+typedef KinetoIsPlayingNative = ffi.Bool Function(ffi.Pointer<ffi.Void>);
+typedef KinetoIsPlayingDart = bool Function(ffi.Pointer<ffi.Void>);
 
 typedef KinetoDocumentPointNative = ffi.Int32 Function(
   ffi.Pointer<ffi.Void>,
@@ -340,6 +345,16 @@ final class KinetoEngineBindings {
   late final KinetoTakeFiredDart takeFiredAudioEvents =
       library.lookupFunction<KinetoTakeFiredNative, KinetoTakeFiredDart>(
     'kineto_take_fired_audio_events',
+  );
+
+  late final KinetoIsPlayingDart isPlaying =
+      library.lookupFunction<KinetoIsPlayingNative, KinetoIsPlayingDart>(
+    'kineto_is_playing',
+  );
+
+  late final KinetoSurfaceLastErrorDart loadLastError = library
+      .lookupFunction<KinetoSurfaceLastErrorNative, KinetoSurfaceLastErrorDart>(
+    'kineto_load_last_error_message',
   );
 
   late final KinetoSurfaceLastErrorDart surfaceLastError = library

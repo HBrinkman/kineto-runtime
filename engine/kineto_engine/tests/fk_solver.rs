@@ -735,7 +735,7 @@ fn build_weighted_path_node() -> Vec<u8> {
 /// and back. Applying the deform straight to node-local points agrees with the
 /// editor (`lbs_deformer.dart:139-165`) only when the node's world matrix is
 /// identity — so rigged artwork inside a moved group deformed differently on
-/// device (issue #111 parity audit §5.6).
+/// device.
 #[test]
 fn skinning_happens_in_world_space_not_node_space() {
     let mut rest_fk = HashMap::new();
@@ -810,7 +810,7 @@ fn skinning_happens_in_world_space_not_node_space() {
 }
 
 /// The runtime hardcoded one side of the elbow, so a chain authored to bend
-/// the other way flipped on device (issue #111 parity audit §4).
+/// the other way flipped on device.
 #[test]
 fn a_two_bone_chain_folds_to_the_authored_side() {
     let bones = two_bone_chain();
@@ -845,7 +845,7 @@ fn solve_chain(bones: &[RuntimeBone], chain: &RuntimeIkChain, target: Point2) ->
 
 /// `boneLength` used to export as `BoneRotation`, so a stretch track not only
 /// failed to stretch the bone but *overwrote* any real rotation on it —
-/// runtime overrides are keyed by property name (issue #111).
+/// runtime overrides are keyed by property name.
 ///
 /// FK places a child at its own authored position, so length is not what puts
 /// bones on screen; it is what the IK solver measures the chain with. That is

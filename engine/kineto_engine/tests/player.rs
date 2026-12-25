@@ -106,7 +106,7 @@ fn reports_cross_fade_transition_progress() {
 fn ping_pong_ascends_then_strictly_descends_under_frame_sized_ticks() {
     // Real 60Hz per-frame ticking (not two coarse ticks) — the shape that
     // actually runs on device and is what froze at the clip end before the
-    // direction-state fix (issue #43).
+    // direction-state fix.
     let bytes = build_ping_pong_doc();
     let mut player = KinetoPlayer::load(bytes).expect("player should load");
     player.play().expect("play should evaluate");

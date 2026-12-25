@@ -115,7 +115,7 @@
     },
     {
       "id": "layers_body_face_mouth",
-      "_comment": "issue #98: the Body/Face/Mouth layered machine. Advancing 1s in 0.1s frames leaves every layer in its initial state, so Body owns positionX (Idle keys it flat at 0) while Mouth's Closed clip animates only scaleX. The exhaustive per-layer pose table lives in test/fixtures/layers/body_face_mouth_poses.txt and is checked by engine/kineto_engine/tests/layers.rs and the Dart fixture test.",
+      "_comment": "The Body/Face/Mouth layered machine. Advancing 1s in 0.1s frames leaves every layer in its initial state, so Body owns positionX (Idle keys it flat at 0) while Mouth's Closed clip animates only scaleX. The exhaustive per-layer pose table lives in test/fixtures/layers/body_face_mouth_poses.txt and is checked by engine/kineto_engine/tests/layers.rs and the Dart fixture test.",
       "asset": "engine/kineto_engine/tests/fixtures/body_face_mouth.kvk",
       "steps": [
         {

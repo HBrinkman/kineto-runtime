@@ -130,7 +130,7 @@ table Stroke {
   dash_offset: float = 0.0;
   stroke_fill_v2: FillV2;
   align: StrokeAlign = Center;
-  // issue #158 (append-only): trim path, as normalized arc-length fractions.
+  // Append-only: trim path, as normalized arc-length fractions.
   // Start/end pick the drawn span; offset slides it along the path and wraps.
   // The defaults draw the whole stroke, so older files read unchanged.
   trim_start: float = 0.0;
@@ -234,11 +234,11 @@ table Path {
 
 table Group {
   child_ids: [string];
-  // issue #111 (append-only): the child whose shape clips its siblings.
+  // Append-only: the child whose shape clips its siblings.
   // GroupNode.maskChildId in the editor. Null means no mask, which is what
   // every file written before this field says.
   mask_child_id: string;
-  // issue #214 (append-only): the one child a Swap Group shows (a drawing
+  // Append-only: the one child a Swap Group shows (a drawing
   // swap). Null shows every child, which is what every file written before
   // this field says. A `SoloIndex` track overrides it per frame.
   solo_child_id: string;
@@ -265,7 +265,7 @@ table TextRun {
   dy: float = 0.0;
 }
 
-// issue #111: the virtual camera the whole document is drawn through.
+// The virtual camera the whole document is drawn through.
 //
 // Applied about the canvas centre, which is what `frame_renderer.dart:141-147`
 // does — rotate and zoom around the middle, then pan.
@@ -276,7 +276,7 @@ table Camera {
   rotation: float = 0.0;
 }
 
-// issue #111: the font a text node needs, shipped with the document.
+// The font a text node needs, shipped with the document.
 //
 // Text nodes have always exported and never drawn, because the runtime had no
 // font to draw them with. The editor's families are bundled assets, so the
@@ -391,11 +391,11 @@ table Node {
   visible: bool = true;
   locked: bool = false;
   opacity: float = 1.0;
-  // issue #111 (append-only): the editor has had 16 blend modes since M11 and
+  // Append-only: the editor has had 16 blend modes since M11 and
   // the word "blend" appeared nowhere in this schema, so every node composited
   // as Normal on device. Normal is the default, which is what older files say.
   blend_mode: BlendMode = Normal;
-  // issue #111 (append-only, and it must stay last): the z-order the author
+  // Append-only, and it must stay last: the z-order the author
   // gave this node. The runtime drew in document order and could not re-sort,
   // so a node sent forward or back in the editor did not move on device.
   //
@@ -424,7 +424,7 @@ table AttachBinding {
 }
 
 table Document {
-  // 1: every file up to issue #214. 2: the file may use `Group.solo_child_id`
+  // 1: every file from before pose features. 2: the file may use `Group.solo_child_id`
   // or the SoloIndex/DrawOrder/BonePositionX/BonePositionY kinds; writers set
   // 2 only when it does, so a file without them stays readable as version 1.
   // A version-1 runtime does not read this field and degrades as described at
@@ -444,31 +444,31 @@ table Document {
   ik_targets: [IkTarget];
   // M6 (append-only): state machines. Absent on pre-M6 files → empty list.
   state_machines: [StateMachine];
-  // issue #74 (append-only): properties driven by a number input.
+  // Append-only: properties driven by a number input.
   input_bindings: [InputBinding];
-  // issue #111 (append-only): the document's reusable Play Audio events.
-  // Absent on pre-#111 files → empty list.
+  // Append-only: the document's reusable Play Audio events.
+  // Absent on older files → empty list.
   audio_events: [AudioEvent];
-  // issue #111 (append-only): the audio the *timeline* carries, so a runtime
+  // Append-only: the audio the *timeline* carries, so a runtime
   // host can play a clip's soundtrack and not just its state machine's
   // one-shots. Identity only, like the events above — see AudioAssetInfo.
   audio_assets: [AudioAssetInfo];
   audio_tracks: [AudioTrack];
-  // issue #111 (append-only): constraints, which drive artwork from a target.
+  // Append-only: constraints, which drive artwork from a target.
   constraints: [Constraint];
-  // issue #111 (append-only): the fonts the document's text nodes need,
-  // deduplicated by family and weight. Empty on pre-#111 files, and on any
+  // Append-only: the fonts the document's text nodes need,
+  // deduplicated by family and weight. Empty on older files, and on any
   // document with no text.
   fonts: [FontFace];
-  // issue #111 (append-only): the virtual camera (M11). The editor has drawn
+  // Append-only: the virtual camera (M11). The editor has drawn
   // through one since M11 and the runtime had no camera at all, so a document
   // that panned or zoomed sat still on device. Null means identity.
   camera: Camera;
   // Append-only: Attach to Bone bindings. Without them an object attached to
   // a bone stood still on device while the bone moved in the editor.
   attach_bindings: [AttachBinding];
-  // issue #233 (append-only): the artboard's background, straight (not
-  // premultiplied) RGBA. Absent — every pre-#233 file, and any artboard whose
+  // Append-only: the artboard's background, straight (not
+  // premultiplied) RGBA. Absent — every older file, and any artboard whose
   // "Include background in .kvk" is off — means transparent, so existing
   // exports render exactly as before. Alpha 0 is the same as absent. A runtime
   // clears the whole surface to it before painting any node; a surface that
@@ -516,7 +516,7 @@ table KFKeyframe {
   bezier_out:      BezierHandle;
   /// Bezier incoming handle on this keyframe (valid when interpolation == Bezier).
   bezier_in:       BezierHandle;
-  // issue #111 (append-only): one complete vertex snapshot, for a `pathData`
+  // Append-only: one complete vertex snapshot, for a `pathData`
   // morph. Empty on every other keyframe. The morph used to export as a
   // PositionX of 0.0 — the "closest analogue" — so a morphing shape teleported
   // to x=0 instead of changing shape.
@@ -549,7 +549,7 @@ enum AnimatedPropertyKind: ubyte {
   BoneRotation         = 19,
   IkTargetPositionX    = 20,
   IkTargetPositionY    = 21,
-  // issue #111 (append-only). Each of these used to be exported under an
+  // Append-only. Each of these used to be exported under an
   // unrelated kind as the "closest analogue", so the runtime animated the
   // wrong property; they were then dropped rather than aliased, and now they
   // have kinds of their own.
@@ -564,11 +564,11 @@ enum AnimatedPropertyKind: ubyte {
   CameraZoom           = 30,
   CameraRotation       = 31,
   PathData             = 32,
-  // issue #158 (append-only): stroke trim, now that renderers draw it.
+  // Append-only: stroke trim, now that renderers draw it.
   StrokeTrimStart      = 33,
   StrokeTrimEnd        = 34,
   StrokeTrimOffset     = 35,
-  // issue #214 (append-only): pose features.
+  // Append-only: pose features.
   //
   // SoloIndex targets a group: the child it shows, as an index into that
   // group's `child_ids` (rounded to the nearest whole number). -1, or an index
@@ -629,7 +629,7 @@ table Bone {
   min_rotation:   float = -3.14159265;
   max_rotation:   float = 3.14159265;
   mirror_of:      string;          // KId of symmetric counterpart, or null
-  // issue #74 (append-only): the Group node that carries this bone, set only
+  // Append-only: the Group node that carries this bone, set only
   // on root bones. Named apart from parent_id on purpose — that one is the
   // chain, which defines a bone's space; this one is where the rig sits in the
   // Scene, and carries the whole thing the way a group carries artwork.
@@ -672,9 +672,9 @@ table IkChain {
   effector_bone_id: string (required);
   target_id:        string (required);  // KId of the IkTarget node
   solver_kind:      IkSolverKind = FABRIK;
-  // issue #111 (append-only): which way a two-bone chain folds. The editor's
+  // Append-only: which way a two-bone chain folds. The editor's
   // `IkChain.bendDirection`: negative bends one way, positive the other, and 0
-  // (the default, and what pre-#111 files say) means "no hint — read it off
+  // (the default, and what older files say) means "no hint — read it off
   // the rest pose", exactly as `resolveTwoBoneBendSign` does.
   bend_direction:   int8 = 0;
 }
@@ -699,20 +699,20 @@ table IkTarget {
   chain_root_id: string (required);  // KId of IkChain.root_bone_id
   position_x:    float = 0.0;
   position_y:    float = 0.0;
-  // issue #74 (append-only): how far an input may carry this point, centred
+  // Append-only: how far an input may carry this point, centred
   // on its position. Zero is a plain point with nowhere to travel, which is
-  // what every pre-#74 file loads as.
+  // what every older file loads as.
   extent_w:      float = 0.0;
   extent_h:      float = 0.0;
-  // issue #74 (append-only): the Group node that carries this target through
+  // Append-only: the Group node that carries this target through
   // the Scene, or null when nothing does. Position stays authored space; the
   // group's motion is applied on top, exactly as the editor does it.
   parent_id:     string;
-  // issue #74 (append-only): whether this target catches touch. The same
+  // Append-only: whether this target catches touch. The same
   // rectangle read a second way — a binding reads the extent continuously,
   // a listener reads it discretely.
   interactive:   bool = false;
-  // issue #111 (append-only): the third interaction mode, "exposes" — the
+  // Append-only: the third interaction mode, "exposes" — the
   // target's position *is* the pointer's, so a constraint reading it aims
   // whatever it drives at the finger. None of this travelled before, so a
   // document set up this way did nothing at all at runtime while the editor's
@@ -720,7 +720,7 @@ table IkTarget {
   follows_pointer: bool = false;
   follow_scope:    TargetFollowScope = Anywhere;
   follow_feel:     TargetFollowFeel = Snap;
-  // issue #332 (append-only): the inspector's Follows Rig / World choice.
+  // Append-only: the inspector's Follows Rig / World choice.
   // True pins the target in document space: no bone carries it. False (and
   // every file written before this field) is Follows Rig, the model default.
   // Without it a World target came back from .kvk as Follows Rig, so a
@@ -737,7 +737,7 @@ table IkTarget {
 enum InputKind: ubyte {
   Bool    = 0,
   Trigger = 1,
-  // issue #74 (append-only): a value in 0..1 that a host, a pointer or the
+  // Append-only: a value in 0..1 that a host, a pointer or the
   // editor's own slider writes, and that bindings map onto a property.
   Number  = 2,
 }
@@ -748,7 +748,7 @@ enum TransitionConditionKind: ubyte {
   HasExitTime  = 2,
 }
 
-// issue #111: where a number input's value comes from. The editor drives a
+// Where a number input's value comes from. The editor drives a
 // pointer-sourced input from the cursor's normalised position; the runtime had
 // no field for it, so the host app had to know and do it itself.
 enum InputSource: ubyte {
@@ -762,14 +762,14 @@ table StateMachineInput {
   name:               string (required);
   kind:               InputKind = Bool;
   default_bool_value: bool = false;
-  // issue #74 (append-only).
+  // Append-only.
   default_number_value: float = 0.0;
-  // issue #111 (append-only): pointer-driven inputs. Manual on every older
+  // Append-only: pointer-driven inputs. Manual on every older
   // file, which is what they all were.
   source: InputSource = Manual;
 }
 
-// issue #111: what kind of state this is. A blend state exported as an
+// What kind of state this is. A blend state exported as an
 // animation state with an empty clip id and posed nothing on device.
 enum SMStateKind: ubyte {
   Animation = 0,
@@ -792,7 +792,7 @@ table SMState {
   speed:   float = 1.0;
   graph_x: float = 0.0;
   graph_y: float = 0.0;
-  // issue #111 (append-only): blend trees. Absent on pre-#111 files, which
+  // Append-only: blend trees. Absent on older files, which
   // read as Animation — the kind they always were.
   kind:         SMStateKind = Animation;
   input_id_x:   string;
@@ -815,13 +815,13 @@ table SMTransition {
   duration_seconds: float = 0.15;
   easing:           ubyte = 1;  // maps to M4 EasingPreset ordinal; see exporter
   enabled:          bool = true;
-  // issue #111 (append-only): sounds this transition fires when it *starts*.
+  // Append-only: sounds this transition fires when it *starts*.
   // Not when it ends: the sound belongs to the moment the machine commits to
   // the move. A runtime that predates this field simply reports nothing.
   audio_event_ids:  [string];
 }
 
-// ── issue #98: state machine layers ──────────────────────────────────────────
+// ── State machine layers ──────────────────────────────────────────
 //
 // A layer is an independent state graph running at the same time as every
 // other layer over one document: its own states, its own transitions, its own
@@ -846,11 +846,11 @@ table StateMachine {
   states:           [SMState];
   transitions:      [SMTransition];
   inputs:           [StateMachineInput];
-  // issue #74 (append-only): pointer listeners, so a tap can drive an input
-  // without host code. Absent on pre-#74 files → empty list.
+  // Append-only: pointer listeners, so a tap can drive an input
+  // without host code. Absent on older files → empty list.
   listeners:        [SMListener];
 
-  // issue #98 (append-only): the layers stacked *above* the base layer,
+  // Append-only: the layers stacked *above* the base layer,
   // bottom-first. The base layer stays in this table's own `states` /
   // `transitions` above, which is what keeps the change additive: a pre-layers
   // file has `layers == null` and evaluates exactly as it always did, and a
@@ -862,7 +862,7 @@ table StateMachine {
   base_layer_enabled:  bool = true;
 }
 
-// ── issue #74: pointer listeners ──────────────────────────────────────────────
+// ── Pointer listeners ──────────────────────────────────────────────
 
 enum ListenerEventKind: ubyte {
   PointerDown = 0,
@@ -880,7 +880,7 @@ enum ListenerActionKind: ubyte {
   // not know what to do with it, so the iOS side must handle case 3 before a
   // document using it can ship.
   ToggleBoolean = 3,
-  // issue #111: plays an audio event instead of writing an input. The one
+  // Plays an audio event instead of writing an input. The one
   // action that changes nothing about the machine, which is why `input_id` is
   // no longer required. A runtime that predates this value must ignore the
   // listener rather than guess — see the `input_id` note below.
@@ -894,7 +894,7 @@ table SMListener {
   subject_id:   string (required);
   // The input this listener writes.
   //
-  // issue #111 dropped `(required)`: a `PlayAudio` listener writes no input at
+  // Not `(required)`: a `PlayAudio` listener writes no input at
   // all. Every listener written before that carries one, so old files decode
   // unchanged — but a runtime reading a *new* file must not assume the field
   // is present. The rule is: read the action first, and only read `input_id`
@@ -904,11 +904,11 @@ table SMListener {
   action:       ListenerActionKind = SetBoolean;
   bool_value:   bool = false;
   number_value: float = 0.0;
-  // issue #111 (append-only): the sound a `PlayAudio` listener fires.
+  // Append-only: the sound a `PlayAudio` listener fires.
   audio_event_id: string;
 }
 
-// ── issue #111: constraints ──────────────────────────────────────────────────
+// ── Constraints ──────────────────────────────────────────────────
 //
 // A constraint drives one object from another: an iris that follows a target,
 // a limb that aims at a hand. `constrained_id` is what moves — a bone or, just
@@ -919,7 +919,7 @@ table SMListener {
 // `targetBoneId`, because "target" here means the thing being followed, and
 // the two readings sat one field apart.
 //
-// Absent on pre-#111 files → empty list, and a runtime that predates this
+// Absent on older files → empty list, and a runtime that predates this
 // simply poses nothing from them.
 enum ConstraintKind: ubyte {
   Aim      = 0,
@@ -993,7 +993,7 @@ table Constraint {
   origin_y:       float = 0.0;
 }
 
-// ── issue #111: audio events ─────────────────────────────────────────────────
+// ── Audio events ─────────────────────────────────────────────────
 //
 // A named sound a state machine can fire: `Audio Asset → Audio Event →
 // Trigger`. A transition names events in `SMTransition.audio_event_ids`; a
@@ -1014,7 +1014,7 @@ table AudioEvent {
   source_name: string;
 }
 
-// ── issue #111: timeline audio ───────────────────────────────────────────────
+// ── Timeline audio ───────────────────────────────────────────────
 //
 // The sound an animation clip carries, as opposed to the one-shots a state
 // machine fires. Same rule as everything else audio in a `.kvk`: **the bytes
@@ -1051,7 +1051,7 @@ table AudioTrack {
   mute:        bool = false;
 }
 
-// ── issue #74: property bindings ──────────────────────────────────────────────
+// ── Property bindings ──────────────────────────────────────────────
 //
 // A binding is a live keyframe: the same subject and the same
 // AnimatedPropertyKind a track would carry, with the value coming from a

@@ -10,13 +10,12 @@
 // runtimes/web. Set KINETO_PIXELS_OUT=<file.png> to keep the rendered image.
 
 import { createServer } from "node:http";
-import { createReadStream, existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { createRequire } from "node:module";
+import { createReadStream, statSync, writeFileSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 
+import { launchChromium } from "./chromium.mjs";
+
 const root = resolve(new URL("../..", import.meta.url).pathname);
-const { chromium } = await importPlaywright();
 
 const WIDTH = 600;
 const HEIGHT = 200;
@@ -83,7 +82,7 @@ try {
     const hasFilter = "filter" in canvas.getContext("2d");
     // Again with the sampled-gaussian blur a browser without
     // CanvasRenderingContext2D.filter (Safari) gets.
-    player.setBlurFallback(true);
+    player.__setBlurFallback(true);
     player.renderToCanvas("kineto");
     const fallback = read();
     player.free();
@@ -215,46 +214,3 @@ if (failures.length) {
   process.exit(1);
 }
 console.log("✓ web pixel checks passed (fixtures/web_render.kvk)");
-
-// Playwright's own Chromium if installed; otherwise KINETO_CHROMIUM, or the
-// newest headless shell already in the Playwright cache (a newer build than
-// this Playwright pins still speaks its protocol), so the check needs no
-// download on a machine that has any.
-async function launchChromium() {
-  try {
-    return await chromium.launch({ headless: true });
-  } catch (error) {
-    const fallback = process.env.KINETO_CHROMIUM ?? cachedHeadlessShell();
-    if (!fallback) throw error;
-    console.warn(`using ${fallback}`);
-    return chromium.launch({ headless: true, executablePath: fallback });
-  }
-}
-
-function cachedHeadlessShell() {
-  const cache =
-    process.env.PLAYWRIGHT_BROWSERS_PATH ??
-    (process.platform === "darwin"
-      ? resolve(homedir(), "Library/Caches/ms-playwright")
-      : resolve(homedir(), ".cache/ms-playwright"));
-  if (!existsSync(cache)) return null;
-  const candidates = readdirSync(cache)
-    .filter((name) => name.startsWith("chromium_headless_shell-"))
-    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
-  for (const name of candidates) {
-    for (const platform of ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64", "chrome-headless-shell-linux64"]) {
-      const binary = resolve(cache, name, platform, "chrome-headless-shell");
-      if (existsSync(binary)) return binary;
-    }
-  }
-  return null;
-}
-
-async function importPlaywright() {
-  try {
-    return await import("playwright");
-  } catch {
-    const require = createRequire(resolve(root, "runtimes/web/package.json"));
-    return require("playwright");
-  }
-}

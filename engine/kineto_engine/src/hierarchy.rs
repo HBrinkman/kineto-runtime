@@ -3,7 +3,7 @@
 //! Groups have always been exported with their `child_ids`, and nothing here
 //! read them — every node, target and hit test used a node's own transform, so
 //! a group with a transform rendered its contents in the wrong place and left
-//! the rig controls inside it behind (issue #74).
+//! the rig controls inside it behind.
 //!
 //! One composition, used by everything that needs world space: the renderer,
 //! the hit test, and the targets a group carries.
