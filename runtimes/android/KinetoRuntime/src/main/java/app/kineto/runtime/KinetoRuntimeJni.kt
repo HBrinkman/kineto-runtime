@@ -69,6 +69,8 @@ internal object KinetoRuntimeJni {
     ): Double
     @JvmStatic external fun nativeHitTestDocumentPoint(handle: Long, x: Double, y: Double): String?
     @JvmStatic external fun nativeLastError(handle: Long): String
+    /** Slow the first time in a process: not for the main thread. */
+    @JvmStatic external fun nativePrepareGpu(): Int
     @JvmStatic external fun nativeAttachSurface(surface: Surface, width: Int, height: Int): Long
     @JvmStatic external fun nativeDestroySurface(surfaceHandle: Long)
     @JvmStatic external fun nativeResizeSurface(surfaceHandle: Long, width: Int, height: Int): Int

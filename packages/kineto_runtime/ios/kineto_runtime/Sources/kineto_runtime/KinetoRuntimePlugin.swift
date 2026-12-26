@@ -80,6 +80,8 @@ private final class KinetoRuntimeMetalHostView: UIView {
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval?
     private var lastLoggedFailure: String?
+    private var isPreparingSurface = false
+    private var hasSurfaceFailed = false
     private var sounds: KinetoRuntimeSounds?
 
     init(frame: CGRect, playerHandle: OpaquePointer?, autoplay: Bool) {
@@ -138,6 +140,7 @@ private final class KinetoRuntimeMetalHostView: UIView {
             // KinetoPlayerViewController.
             sounds?.stop()
         } else {
+            hasSurfaceFailed = false
             ensureSurface()
             startDisplayLink()
         }
@@ -153,38 +156,56 @@ private final class KinetoRuntimeMetalHostView: UIView {
         ensureSurface()
     }
 
+    /// Fits the surface to the view, making it first when there is none.
+    ///
+    /// A surface that could not be made is tried again when the view next enters
+    /// a window, not on every layout.
     private func ensureSurface() {
-        guard let playerHandle else {
+        guard playerHandle != nil else {
             return
         }
-        let scale = window?.screen.scale ?? UIScreen.main.scale
-        let width = max(1, UInt32((bounds.width * scale).rounded()))
-        let height = max(1, UInt32((bounds.height * scale).rounded()))
-        metalLayer.device = metalLayer.device ?? MTLCreateSystemDefaultDevice()
-        metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = false
-        metalLayer.contentsScale = scale
-        metalLayer.drawableSize = CGSize(width: CGFloat(width), height: CGFloat(height))
-
+        let (width, height) = metalLayer.fit(bounds.size, scale: screenScale)
         if let renderSurface {
-            _ = kineto_surface_resize(renderSurface, width, height)
+            logSurfaceFailureIfNeeded(
+                operation: "resize",
+                status: kineto_surface_resize(renderSurface, width, height)
+            )
             return
         }
+        guard !isPreparingSurface, !hasSurfaceFailed else {
+            return
+        }
+        isPreparingSurface = true
+        KinetoGPU.prepare { [weak self] in
+            self?.isPreparingSurface = false
+            self?.createSurface()
+        }
+    }
 
+    private func createSurface() {
+        guard renderSurface == nil else {
+            return
+        }
+        // Measured again: the view may have been laid out while the GPU was set up.
+        let (width, height) = metalLayer.fit(bounds.size, scale: screenScale)
         var status = KinetoStatus_Ok
-        let layerPointer = Unmanaged.passUnretained(metalLayer).toOpaque()
         renderSurface = kineto_surface_create_from_ca_metal_layer(
-            layerPointer,
+            Unmanaged.passUnretained(metalLayer).toOpaque(),
             width,
             height,
             &status
         )
         if status.rawValue != KinetoStatus_Ok.rawValue {
-            logSurfaceFailureIfNeeded(status: status)
             renderSurface = nil
+            hasSurfaceFailed = true
+            logSurfaceFailureIfNeeded(operation: "create", status: status)
         } else {
             errorLabel.isHidden = true
         }
+    }
+
+    private var screenScale: CGFloat {
+        window?.screen.scale ?? UIScreen.main.scale
     }
 
     private func startDisplayLink() {
@@ -203,18 +224,15 @@ private final class KinetoRuntimeMetalHostView: UIView {
     }
 
     @objc private func displayLinkDidTick(_ link: CADisplayLink) {
-        guard let playerHandle else {
-            return
-        }
-        ensureSurface()
-        guard let renderSurface else {
+        guard let playerHandle, let renderSurface else {
             return
         }
 
-        let delta = lastTimestamp.map { link.timestamp - $0 } ?? 0
+        let delta = KinetoFrameClock.delta(from: lastTimestamp, to: link.timestamp)
         lastTimestamp = link.timestamp
+        var succeeded = true
         if autoplay {
-            logFailureIfNeeded(
+            succeeded = logFailureIfNeeded(
                 operation: "advance",
                 status: kineto_advance(playerHandle, delta),
                 playerHandle: playerHandle
@@ -224,43 +242,48 @@ private final class KinetoRuntimeMetalHostView: UIView {
             // is heard here on the next frame.
             sounds?.pump()
         }
-        logFailureIfNeeded(
+        let rendered = logFailureIfNeeded(
             operation: "render",
             status: kineto_render(playerHandle, renderSurface),
             playerHandle: playerHandle
         )
+        if succeeded && rendered {
+            // A failure that passed is not left standing over a playing animation.
+            errorLabel.isHidden = true
+        }
     }
 
+    /// Returns whether the call succeeded.
     private func logFailureIfNeeded(
         operation: String,
         status: KinetoStatus,
         playerHandle: OpaquePointer
-    ) {
+    ) -> Bool {
         guard status.rawValue != KinetoStatus_Ok.rawValue else {
-            return
+            return true
         }
         let message = kineto_last_error_message(playerHandle).map(String.init(cString:)) ?? ""
         showError("Kineto runtime \(operation) failed")
         let failure = "\(operation):\(status.rawValue):\(message)"
-        guard failure != lastLoggedFailure else {
-            return
+        if failure != lastLoggedFailure {
+            lastLoggedFailure = failure
+            NSLog("KinetoRuntime \(operation) failed (\(status.rawValue)): \(message)")
         }
-        lastLoggedFailure = failure
-        NSLog("KinetoRuntime \(operation) failed (\(status.rawValue)): \(message)")
+        return false
     }
 
-    private func logSurfaceFailureIfNeeded(status: KinetoStatus) {
+    private func logSurfaceFailureIfNeeded(operation: String, status: KinetoStatus) {
         guard status.rawValue != KinetoStatus_Ok.rawValue else {
             return
         }
         let message = kineto_surface_last_error_message().map(String.init(cString:)) ?? ""
         showError("Kineto renderer unavailable\n\(message)")
-        let failure = "surface_create:\(status.rawValue):\(message)"
+        let failure = "surface_\(operation):\(status.rawValue):\(message)"
         guard failure != lastLoggedFailure else {
             return
         }
         lastLoggedFailure = failure
-        NSLog("KinetoRuntime surface_create failed (\(status.rawValue)): \(message)")
+        NSLog("KinetoRuntime surface_\(operation) failed (\(status.rawValue)): \(message)")
     }
 
     private func showError(_ message: String) {

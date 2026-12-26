@@ -1,3 +1,4 @@
+use super::assets::{AssetCache, SharedBytes};
 use std::collections::{HashMap, HashSet};
 
 use crate::bones::{
@@ -394,7 +395,10 @@ pub enum RenderShape {
         width: f64,
         height: f64,
         /// Premultiplied-alpha RGBA8, row-major.
-        rgba: Vec<u8>,
+        rgba: SharedBytes,
+        /// What the pixels are multiplied by. 1 except inside a group whose
+        /// fade is folded into its content.
+        alpha: f64,
         pixel_width: u32,
         pixel_height: u32,
     },
@@ -405,7 +409,7 @@ pub enum RenderShape {
     /// the glyphs already positioned in the node's own space.
     Text {
         /// The whole TTF/OTF, as shipped in the document.
-        font_data: Vec<u8>,
+        font_data: SharedBytes,
         font_size: f64,
         glyphs: Vec<RenderGlyph>,
     },
@@ -619,7 +623,17 @@ pub enum RenderJoin {
 }
 
 pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame) -> RenderScene {
-    build_scene(document, frame, SceneMode::Draw)
+    build_render_scene_with(document, frame, &AssetCache::default())
+}
+
+/// [`build_render_scene`] with the images and fonts opened before. `assets` must
+/// only ever see one document.
+pub fn build_render_scene_with(
+    document: format::Document<'_>,
+    frame: &EvaluatedFrame,
+    assets: &AssetCache,
+) -> RenderScene {
+    build_scene(document, frame, assets, SceneMode::Draw)
 }
 
 /// The scene a pointer is tested against: the same nodes, places and paint
@@ -629,8 +643,12 @@ pub fn build_render_scene(document: format::Document<'_>, frame: &EvaluatedFrame
 ///   how a hit area is authored, and it has to stay tappable.
 /// - Images keep only their box and text its layout box, so a pointer move
 ///   never decodes a PNG or lays out glyphs.
-pub fn build_hit_scene(document: format::Document<'_>, frame: &EvaluatedFrame) -> RenderScene {
-    build_scene(document, frame, SceneMode::Hit)
+pub fn build_hit_scene(
+    document: format::Document<'_>,
+    frame: &EvaluatedFrame,
+    assets: &AssetCache,
+) -> RenderScene {
+    build_scene(document, frame, assets, SceneMode::Hit)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -642,6 +660,7 @@ enum SceneMode {
 fn build_scene(
     document: format::Document<'_>,
     frame: &EvaluatedFrame,
+    assets: &AssetCache,
     mode: SceneMode,
 ) -> RenderScene {
     let rest_fk = solve_fk(&bones_from_document(&document));
@@ -773,7 +792,8 @@ fn build_scene(
                         RenderShape::Image {
                             width: image.width() as f64,
                             height: image.height() as f64,
-                            rgba: Vec::new(),
+                            rgba: Vec::new().into(),
+                            alpha: 1.0,
                             pixel_width: 0,
                             pixel_height: 0,
                         },
@@ -782,7 +802,9 @@ fn build_scene(
             }
             Component::Image => node
                 .component_as_image()
-                .and_then(|image| image_command(node, image, opacity, parent, transform)),
+                .and_then(|image| {
+                    image_command(&document, assets, node, image, opacity, parent, transform)
+                }),
             // The layout box when the text has one; otherwise the laid-out
             // glyphs, which `hit_test::command_contains` boxes.
             Component::Text if mode == SceneMode::Hit => {
@@ -803,12 +825,12 @@ fn build_scene(
                             },
                         ))
                     } else {
-                        text_command(&document, node, text, opacity, parent, transform, overrides, &path_polyline)
+                        text_command(&document, assets, node, text, opacity, parent, transform, overrides, &path_polyline)
                     }
                 })
             }
             Component::Text => node.component_as_text().and_then(|text| {
-                text_command(&document, node, text, opacity, parent, transform, overrides, &path_polyline)
+                text_command(&document, assets, node, text, opacity, parent, transform, overrides, &path_polyline)
             }),
             _ => None,
         };
@@ -1429,6 +1451,7 @@ pub enum ComponentSupport {
 /// renders the document in the wrong one.
 fn text_command(
     document: &format::Document<'_>,
+    assets: &AssetCache,
     node: format::Node<'_>,
     text: format::generated::kineto::Text<'_>,
     opacity: f64,
@@ -1445,8 +1468,9 @@ fn text_command(
     }
 
     let family = text.font_family().unwrap_or_default();
-    let font_data = font_bytes(document, family, text.font_weight(), text.italic())?;
-    let font = FontRef::new(&font_data).ok()?;
+    let bytes = font_bytes(document, family, text.font_weight(), text.italic())?;
+    let face = assets.face(document, bytes)?;
+    let font = FontRef::new(&face.data).ok()?;
 
     // `fontSize`, `letterSpacing` and `lineHeight` are animation-only in the
     // editor — the document model has no static field for the latter two — so
@@ -1456,7 +1480,6 @@ fn text_command(
         .and_then(|values| values.scalar("fontSize"))
         .unwrap_or(text.font_size() as f64);
     let metrics = font.metrics(Size::new(size as f32), LocationRef::default());
-    let shaper_data = harfrust::ShaperData::new(&font);
 
     // Text on a path: laid along the referenced path's drawn curve in world
     // space, ignoring the node's own transform and box — the editor paints it
@@ -1468,7 +1491,7 @@ fn text_command(
         .map(|polyline| {
             super::text_layout::layout_on_path(
                 &font,
-                &shaper_data,
+                &face.shaper,
                 content,
                 size,
                 metrics.ascent as f64,
@@ -1500,7 +1523,7 @@ fn text_command(
             // and aligned within the box, which is what the editor draws into.
             let glyphs = super::text_layout::layout_box(
                 &font,
-                &shaper_data,
+                &face.shaper,
                 content,
                 super::text_layout::BoxStyle {
                     size,
@@ -1542,7 +1565,7 @@ fn text_command(
         opacity,
         transform,
         shape: RenderShape::Text {
-            font_data,
+            font_data: face.data.clone(),
             font_size: size,
             glyphs,
         },
@@ -1556,12 +1579,12 @@ fn text_command(
 /// Weight and italic are matched exactly first; failing that, any face in the
 /// same family, because drawing the text in the wrong weight is better than
 /// not drawing it. A family the document does not carry returns nothing.
-fn font_bytes(
-    document: &format::Document<'_>,
+fn font_bytes<'a>(
+    document: &format::Document<'a>,
     family: &str,
     weight: u16,
     italic: bool,
-) -> Option<Vec<u8>> {
+) -> Option<&'a [u8]> {
     let fonts = document.fonts()?;
     let mut fallback = None;
     for face in fonts.iter() {
@@ -1570,10 +1593,10 @@ fn font_bytes(
         }
         let data = face.data()?;
         if face.weight() == weight && face.italic() == italic {
-            return Some(data.bytes().to_vec());
+            return Some(data.bytes());
         }
         if fallback.is_none() {
-            fallback = Some(data.bytes().to_vec());
+            fallback = Some(data.bytes());
         }
     }
     fallback
@@ -1748,14 +1771,15 @@ fn hit_box_command(
 }
 
 fn image_command(
+    document: &format::Document<'_>,
+    assets: &AssetCache,
     node: format::Node<'_>,
     image: format::generated::kineto::Image<'_>,
     opacity: f64,
     parent: Affine,
     transform: RenderTransform,
 ) -> Option<RenderCommand> {
-    let bytes = image.png_data()?;
-    let (rgba, pixel_width, pixel_height) = decode_png(bytes.bytes())?;
+    let bitmap = assets.image(document, image.png_data()?.bytes())?;
 
     Some(RenderCommand {
         shadows: Vec::new(),
@@ -1771,9 +1795,10 @@ fn image_command(
         shape: RenderShape::Image {
             width: image.width() as f64,
             height: image.height() as f64,
-            rgba,
-            pixel_width,
-            pixel_height,
+            rgba: bitmap.rgba,
+            alpha: 1.0,
+            pixel_width: bitmap.width,
+            pixel_height: bitmap.height,
         },
         fills: Vec::new(),
         stroke: None,
@@ -1785,7 +1810,7 @@ const MAX_IMAGE_PIXELS: u64 = 1 << 26;
 
 /// Decodes a PNG to premultiplied RGBA8, which is what vello's image brush
 /// wants.
-fn decode_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+pub(super) fn decode_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let decoder = png::Decoder::new(bytes);
     let mut reader = decoder.read_info().ok()?;
     // The size is the header's claim, which nothing has backed up yet. A
@@ -2652,9 +2677,8 @@ fn faded(command: &RenderCommand, opacity: f64) -> RenderCommand {
     for shadow in command.shadows.iter_mut().chain(&mut command.inner_shadows) {
         fade(&mut shadow.color.a);
     }
-    if let RenderShape::Image { rgba, .. } = &mut command.shape {
-        // Premultiplied, so every channel fades alike.
-        rgba.iter_mut().for_each(fade);
+    if let RenderShape::Image { alpha, .. } = &mut command.shape {
+        *alpha *= opacity;
     }
     command
 }
@@ -2889,7 +2913,7 @@ fn draw_body(
                     vello::peniko::Brush::Solid(vello::peniko::Color::WHITE)
                 });
             let font = vello::peniko::FontData::new(
-                vello::peniko::Blob::from(font_data.clone()),
+                font_data.blob(),
                 0,
             );
             if glyphs.iter().all(|glyph| glyph.rotation == 0.0) {
@@ -2932,10 +2956,11 @@ fn draw_body(
             width,
             height,
             rgba,
+            alpha,
             pixel_width,
             pixel_height,
         } => {
-            if let Some(image) = vello_image(rgba, *pixel_width, *pixel_height) {
+            if let Some(image) = vello_image(rgba, *alpha, *pixel_width, *pixel_height) {
                 // The brush samples in its own pixel space, so the scale that
                 // fits it into the node's `0..width x 0..height` box rides on
                 // the brush transform rather than the scene transform.
@@ -3436,21 +3461,27 @@ pub(crate) fn shape_path(shape: &RenderShape) -> kurbo::BezPath {
 
 /// Wraps decoded pixels in a vello image brush.
 #[cfg(feature = "vello-render")]
-fn vello_image(rgba: &[u8], width: u32, height: u32) -> Option<vello::peniko::ImageBrush> {
-    use vello::peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
+fn vello_image(
+    rgba: &SharedBytes,
+    alpha: f64,
+    width: u32,
+    height: u32,
+) -> Option<vello::peniko::ImageBrush> {
+    use vello::peniko::{ImageAlphaType, ImageBrush, ImageData, ImageFormat};
 
     // A truncated buffer would read past the pixels it has, so a short decode
     // draws nothing rather than garbage.
     if width == 0 || height == 0 || rgba.len() < (width as usize * height as usize * 4) {
         return None;
     }
-    Some(ImageBrush::new(ImageData {
-        data: Blob::from(rgba.to_vec()),
+    let image = ImageBrush::new(ImageData {
+        data: rgba.blob(),
         format: ImageFormat::Rgba8,
         alpha_type: ImageAlphaType::AlphaPremultiplied,
         width,
         height,
-    }))
+    });
+    Some(image.with_alpha(alpha.clamp(0.0, 1.0) as f32))
 }
 
 #[cfg(feature = "vello-render")]

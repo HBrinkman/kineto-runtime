@@ -4,7 +4,6 @@ use std::ptr::NonNull;
 use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
-use vello::util::RenderContext;
 
 use super::{RenderScene, SurfaceSize, WgpuRenderSurface, WgpuSurfaceError};
 
@@ -24,14 +23,7 @@ pub(crate) fn log_line(line: &str) {
 #[derive(Debug)]
 pub enum AndroidSurfaceError {
     InvalidWindow,
-    CreateSurface(vello::wgpu::CreateSurfaceError),
     Wgpu(WgpuSurfaceError),
-}
-
-impl From<vello::wgpu::CreateSurfaceError> for AndroidSurfaceError {
-    fn from(error: vello::wgpu::CreateSurfaceError) -> Self {
-        Self::CreateSurface(error)
-    }
 }
 
 impl From<WgpuSurfaceError> for AndroidSurfaceError {
@@ -41,8 +33,18 @@ impl From<WgpuSurfaceError> for AndroidSurfaceError {
 }
 
 pub struct AndroidRenderSurface {
+    // Before the window: a surface is torn down while its window is still held.
     surface: WgpuRenderSurface<'static>,
-    window: NonNull<ndk_sys::ANativeWindow>,
+    _window: Window,
+}
+
+/// A reference to an `ANativeWindow`, given up on drop.
+struct Window(NonNull<ndk_sys::ANativeWindow>);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe { ndk_sys::ANativeWindow_release(self.0.as_ptr()) };
+    }
 }
 
 impl AndroidRenderSurface {
@@ -59,37 +61,23 @@ impl AndroidRenderSurface {
         let window = NonNull::new(window.cast::<ndk_sys::ANativeWindow>())
             .ok_or(AndroidSurfaceError::InvalidWindow)?;
         unsafe { ndk_sys::ANativeWindow_acquire(window.as_ptr()) };
+        // From here on dropping it releases the reference, on every way out.
+        let window = Window(window);
 
-        let context = RenderContext {
-            instance: vello::wgpu::Instance::new(vello::wgpu::InstanceDescriptor {
-                display: None,
-                backends: vello::wgpu::Backends::VULKAN | vello::wgpu::Backends::GL,
-                flags: vello::wgpu::InstanceFlags::from_build_config().with_env(),
-                memory_budget_thresholds: vello::wgpu::MemoryBudgetThresholds::default(),
-                backend_options: vello::wgpu::BackendOptions::from_env_or_default(),
-            }),
-            devices: Vec::new(),
-        };
-        let target = vello::wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(RawDisplayHandle::Android(AndroidDisplayHandle::new())),
-            raw_window_handle: RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(
-                window.cast::<c_void>(),
-            )),
-        };
-        let wgpu_surface = unsafe { context.instance.create_surface_unsafe(target) }?;
-        let surface = match pollster::block_on(WgpuRenderSurface::from_context_and_wgpu_surface(
-            context,
-            wgpu_surface,
-            size,
-        )) {
-            Ok(surface) => surface,
-            Err(error) => {
-                unsafe { ndk_sys::ANativeWindow_release(window.as_ptr()) };
-                return Err(error.into());
-            }
-        };
+        let surface = WgpuRenderSurface::create(size, |instance| {
+            let target = vello::wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(RawDisplayHandle::Android(AndroidDisplayHandle::new())),
+                raw_window_handle: RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(
+                    window.0.cast::<c_void>(),
+                )),
+            };
+            unsafe { instance.create_surface_unsafe(target) }
+        })?;
 
-        Ok(Self { surface, window })
+        Ok(Self {
+            surface,
+            _window: window,
+        })
     }
 
     pub fn resize(&mut self, size: SurfaceSize) {
@@ -98,11 +86,5 @@ impl AndroidRenderSurface {
 
     pub fn render_scene(&mut self, render_scene: &RenderScene) -> Result<(), WgpuSurfaceError> {
         self.surface.render_scene(render_scene)
-    }
-}
-
-impl Drop for AndroidRenderSurface {
-    fn drop(&mut self) {
-        unsafe { ndk_sys::ANativeWindow_release(self.window.as_ptr()) };
     }
 }

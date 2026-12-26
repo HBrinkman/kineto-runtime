@@ -1,6 +1,18 @@
 import XCTest
 @testable import KinetoRuntime
 
+extension XCTestCase {
+    /// Keeps the main thread going until `isDone`, for a minute at most. The
+    /// assertions that follow say what is missing when it never is.
+    @MainActor
+    func runMainLoop(until isDone: () -> Bool) {
+        let end = Date().addingTimeInterval(60)
+        while !isDone(), Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+}
+
 /// Issue #237: on the iOS Simulator the Metal device lacks the
 /// `INDIRECT_EXECUTION` downlevel flag vello needs, and hosting the controller
 /// used to abort the whole process instead of reaching its own error label.
@@ -25,8 +37,12 @@ final class KinetoPlayerViewControllerTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         controller.view.layoutIfNeeded()
+        // The GPU starts in the background, for as long as a busy machine needs.
+        #if targetEnvironment(simulator)
+        runMainLoop { rendererLabel(in: controller) != nil }
+        #endif
         // The display link renders a few frames; none of them may abort.
-        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         return window
     }
 

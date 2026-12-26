@@ -86,6 +86,19 @@ enum KinetoStatus kineto_advance(struct KinetoPlayerHandle *player, double dt);
 enum KinetoStatus kineto_render(struct KinetoPlayerHandle *player, void *surface);
 
 /**
+ * Set up the GPU before the first surface needs it.
+ *
+ * Setting up compiles the renderer's shaders, which blocks for a noticeable
+ * time. Call this on a background thread and create the surface when it
+ * returns; every later surface in the process reuses the result. A host that
+ * skips it pays the same time in its first surface create instead.
+ *
+ * A failure is not final: some GPUs only answer once there is a surface. Create
+ * it regardless, and report what that returns.
+ */
+enum KinetoStatus kineto_gpu_prepare(void);
+
+/**
  * Create an opaque render surface from a `CAMetalLayer`.
  *
  * Returns null on failure. The returned pointer is passed to `kineto_render`
@@ -120,6 +133,9 @@ void *kineto_surface_create_from_android_native_window(void *window,
 
 /**
  * Return the last render-surface error message, if any.
+ *
+ * Kept per thread, like `errno`: ask on the thread whose call failed. The pointer
+ * is valid until the next surface call on that thread.
  */
 const char *kineto_surface_last_error_message(void);
 

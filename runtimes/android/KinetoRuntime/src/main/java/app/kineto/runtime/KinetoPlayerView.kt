@@ -1,6 +1,8 @@
 package app.kineto.runtime
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
@@ -8,6 +10,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
 import android.widget.TextView
+import java.util.concurrent.Executors
 
 /**
  * Plays a [KinetoPlayer] on a surface and delivers touch to it.
@@ -22,6 +25,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             if (field !== value) silenceAudio()
             field = value
             pointerDown = false
+            failedFrames = 0
             report(if (value == null) "Kineto runtime: no player loaded" else null)
             renderFrame()
             syncFrameLoop()
@@ -67,6 +71,13 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         private set
 
     private var surfaceHandle: Long = 0
+
+    /** The surface waiting for the GPU, null when none is. */
+    private var pendingHolder: SurfaceHolder? = null
+    private var failedFrames = 0
+
+    /** Draws one frame. Replaced in tests, which cannot make a driver refuse one. */
+    internal var draw: (KinetoPlayer, Long) -> Unit = KinetoPlayer::render
     private var framePosted = false
     private var lastFrameNanos = 0L
     private var pointerDown = false
@@ -96,7 +107,10 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         }
 
         lastFrameNanos = frameTimeNanos
-        if (renderFrame()) syncFrameLoop() else stopFrameLoop()
+        // One frame a driver refuses is not the end of the animation. A surface that
+        // refuses every frame is: a new one, or a new size, starts the loop again.
+        failedFrames = if (renderFrame()) 0 else failedFrames + 1
+        if (failedFrames < MAX_FAILED_FRAMES) syncFrameLoop() else stopFrameLoop()
     }
 
     private val surfaceView = SurfaceView(context).apply {
@@ -126,7 +140,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         if (currentSurface == 0L) return false
 
         return try {
-            currentPlayer.render(currentSurface)
+            draw(currentPlayer, currentSurface)
             report(null)
             onFrame?.invoke()
             true
@@ -240,6 +254,9 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
     }
 
     private fun report(message: String?) {
+        // Every good frame reports null. Setting the text each time would redraw the
+        // view hierarchy along with it.
+        if (lastError == message && statusView.text.contentEquals(message.orEmpty())) return
         lastError = message
         statusView.text = message.orEmpty()
     }
@@ -261,7 +278,9 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         if (width <= 0 || height <= 0) return
         val status = KinetoRuntimeJni.nativeResizeSurface(surfaceHandle, width, height)
         if (status == STATUS_OK) {
+            failedFrames = 0
             renderFrame()
+            syncFrameLoop()
         } else {
             report(surfaceError(status))
         }
@@ -277,8 +296,24 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         super.onDetachedFromWindow()
     }
 
+    /**
+     * The first surface in a process sets up the GPU, which takes long enough to
+     * freeze the app, so that happens on a worker. The surface may be gone, or be
+     * another one, by the time it is done.
+     */
     private fun attachSurface(holder: SurfaceHolder) {
+        if (pendingHolder === holder) return
         destroySurface()
+        pendingHolder = holder
+        KinetoGpu.prepare {
+            if (pendingHolder === holder) {
+                pendingHolder = null
+                createSurface(holder)
+            }
+        }
+    }
+
+    private fun createSurface(holder: SurfaceHolder) {
         val width = surfaceView.width.takeIf { it > 0 } ?: holder.surfaceFrame.width()
         val height = surfaceView.height.takeIf { it > 0 } ?: holder.surfaceFrame.height()
         if (width <= 0 || height <= 0) {
@@ -291,11 +326,13 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             report(surfaceError(STATUS_RENDER_FAILED))
             return
         }
+        failedFrames = 0
         renderFrame()
         syncFrameLoop()
     }
 
     private fun destroySurface() {
+        pendingHolder = null
         stopFrameLoop()
         val handle = surfaceHandle
         if (handle == 0L) return
@@ -331,5 +368,35 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
     companion object {
         private const val STATUS_OK = 0
         private const val STATUS_RENDER_FAILED = 5
+
+        /** About a second of nothing but failures. */
+        private const val MAX_FAILED_FRAMES = 60
+    }
+}
+
+/** The GPU every view shares, set up once per process. Main thread only. */
+private object KinetoGpu {
+    private val worker = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "kineto-gpu").apply { isDaemon = true }
+    }
+    private val main = Handler(Looper.getMainLooper())
+    private var isReady = false
+
+    /**
+     * Calls [done] when the slow part is over, at once when it was before. Creating
+     * the surface is what tells whether the GPU will do: some only answer to one.
+     */
+    fun prepare(done: () -> Unit) {
+        if (isReady) {
+            done()
+            return
+        }
+        worker.execute {
+            val status = KinetoRuntimeJni.nativePrepareGpu()
+            main.post {
+                if (status == 0) isReady = true
+                done()
+            }
+        }
     }
 }

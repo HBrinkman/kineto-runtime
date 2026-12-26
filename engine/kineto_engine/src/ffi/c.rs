@@ -1,8 +1,9 @@
+use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use crate::format;
 use crate::player::{EvaluatedFrame, KinetoPlayer};
@@ -48,8 +49,11 @@ pub struct KinetoPlayerHandle {
     audio_assets: CString,
 }
 
-static SURFACE_LAST_ERROR: OnceLock<Mutex<CString>> = OnceLock::new();
 static NULL_PLAYER_ERROR: OnceLock<CString> = OnceLock::new();
+
+thread_local! {
+    static SURFACE_LAST_ERROR: RefCell<CString> = RefCell::new(make_empty_c_string());
+}
 
 impl KinetoPlayerHandle {
     fn new(mut player: KinetoPlayer) -> Result<Self, format::LoadError> {
@@ -83,10 +87,8 @@ impl KinetoPlayerHandle {
 }
 
 fn set_surface_error(message: impl Into<String>) {
-    let error = SURFACE_LAST_ERROR.get_or_init(|| Mutex::new(make_empty_c_string()));
-    if let Ok(mut current) = error.lock() {
-        *current = make_c_string(message.into());
-    }
+    let message = make_c_string(message.into());
+    SURFACE_LAST_ERROR.with(|current| *current.borrow_mut() = message);
 }
 
 /// Runs `body` so a panic in it becomes an error rather than an abort.
@@ -253,17 +255,8 @@ pub unsafe extern "C" fn kineto_render(
 
         #[cfg(all(feature = "android-render", target_os = "android"))]
         {
-            let document = match handle.player.document() {
-                Ok(document) => document,
-                Err(error) => {
-                    handle.set_error(error.to_string());
-                    return KinetoStatus::RenderFailed;
-                }
-            };
             let surface = unsafe { &mut *(surface as *mut crate::render::AndroidRenderSurface) };
-            return match guard(|| {
-                surface.render_scene(&crate::render::build_render_scene(document, frame))
-            }) {
+            return match guard(|| surface.render_scene(&handle.player.render_scene(frame)?)) {
                 Ok(Ok(())) => {
                     handle.set_error("");
                     KinetoStatus::Ok
@@ -284,17 +277,8 @@ pub unsafe extern "C" fn kineto_render(
             not(all(feature = "android-render", target_os = "android"))
         ))]
         {
-            let document = match handle.player.document() {
-                Ok(document) => document,
-                Err(error) => {
-                    handle.set_error(error.to_string());
-                    return KinetoStatus::RenderFailed;
-                }
-            };
             let surface = unsafe { &mut *(surface as *mut crate::render::MetalRenderSurface<'static>) };
-            return match guard(|| {
-                surface.render_scene(&crate::render::build_render_scene(document, frame))
-            }) {
+            return match guard(|| surface.render_scene(&handle.player.render_scene(frame)?)) {
                 Ok(Ok(())) => {
                     handle.set_error("");
                     KinetoStatus::Ok
@@ -320,6 +304,45 @@ pub unsafe extern "C" fn kineto_render(
             KinetoStatus::Unsupported
         }
     })
+}
+
+/// Set up the GPU before the first surface needs it.
+///
+/// Setting up compiles the renderer's shaders, which blocks for a noticeable
+/// time. Call this on a background thread and create the surface when it
+/// returns; every later surface in the process reuses the result. A host that
+/// skips it pays the same time in its first surface create instead.
+///
+/// A failure is not final: some GPUs only answer once there is a surface. Create
+/// it regardless, and report what that returns.
+#[no_mangle]
+pub extern "C" fn kineto_gpu_prepare() -> KinetoStatus {
+    #[cfg(any(
+        feature = "metal-render",
+        all(feature = "android-render", target_os = "android")
+    ))]
+    {
+        match guard(crate::render::prepare_gpu) {
+            Ok(Ok(())) => KinetoStatus::Ok,
+            Ok(Err(error)) => {
+                set_surface_error(format!("{error:?}"));
+                KinetoStatus::RenderFailed
+            }
+            Err(panic) => {
+                set_surface_error(panic);
+                KinetoStatus::RenderFailed
+            }
+        }
+    }
+
+    #[cfg(not(any(
+        feature = "metal-render",
+        all(feature = "android-render", target_os = "android")
+    )))]
+    {
+        set_surface_error("kineto_gpu_prepare requires a platform render feature");
+        KinetoStatus::Unsupported
+    }
 }
 
 /// Create an opaque render surface from a `CAMetalLayer`.
@@ -446,13 +469,12 @@ pub unsafe extern "C" fn kineto_surface_create_from_android_native_window(
 }
 
 /// Return the last render-surface error message, if any.
+///
+/// Kept per thread, like `errno`: ask on the thread whose call failed. The pointer
+/// is valid until the next surface call on that thread.
 #[no_mangle]
 pub extern "C" fn kineto_surface_last_error_message() -> *const c_char {
-    let error = SURFACE_LAST_ERROR.get_or_init(|| Mutex::new(make_empty_c_string()));
-    match error.lock() {
-        Ok(message) => message.as_ptr(),
-        Err(_) => ptr::null(),
-    }
+    SURFACE_LAST_ERROR.with(|message| message.borrow().as_ptr())
 }
 
 /// Resize an opaque render surface.

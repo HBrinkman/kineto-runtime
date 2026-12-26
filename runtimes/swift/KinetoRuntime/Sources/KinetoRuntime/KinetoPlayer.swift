@@ -545,6 +545,7 @@ public final class KinetoPlayerViewController: UIViewController {
     private var displayLink: CADisplayLink?
     private let errorLabel = UILabel()
     private var lastSurfaceError: String?
+    private var isPreparingSurface = false
     private var lastTimestamp: CFTimeInterval?
 
     public init(player: KinetoPlayer, autoplay: Bool = true) {
@@ -580,6 +581,7 @@ public final class KinetoPlayerViewController: UIViewController {
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        lastSurfaceError = nil
         ensureSurface()
         startDisplayLink()
     }
@@ -741,24 +743,43 @@ public final class KinetoPlayerViewController: UIViewController {
         try player.render(on: renderSurface)
     }
 
+    /// Fits the surface to the view, making it first when there is none.
+    ///
+    /// A surface that could not be made is tried again when the view next
+    /// appears, not on every layout.
     private func ensureSurface() {
         guard let metalView = view as? KinetoMetalView else {
             return
         }
-        let scale = metalView.window?.screen.scale ?? UIScreen.main.scale
-        let width = max(1, UInt32((metalView.bounds.width * scale).rounded()))
-        let height = max(1, UInt32((metalView.bounds.height * scale).rounded()))
-        metalView.metalLayer.device = metalView.metalLayer.device ?? MTLCreateSystemDefaultDevice()
-        metalView.metalLayer.pixelFormat = .bgra8Unorm
-        metalView.metalLayer.framebufferOnly = false
-        metalView.metalLayer.contentsScale = scale
-        metalView.metalLayer.drawableSize = CGSize(width: CGFloat(width), height: CGFloat(height))
-
+        let (width, height) = metalView.metalLayer.fit(
+            metalView.bounds.size,
+            scale: metalView.window?.screen.scale ?? UIScreen.main.scale
+        )
         if let renderSurface {
-            _ = kineto_surface_resize(renderSurface, width, height)
+            if !isOk(kineto_surface_resize(renderSurface, width, height)) {
+                showRenderError(surfaceLastErrorMessage())
+            }
             return
         }
+        guard !isPreparingSurface, lastSurfaceError == nil else {
+            return
+        }
+        isPreparingSurface = true
+        KinetoGPU.prepare { [weak self] in
+            self?.isPreparingSurface = false
+            self?.createSurface()
+        }
+    }
 
+    private func createSurface() {
+        guard renderSurface == nil, let metalView = view as? KinetoMetalView else {
+            return
+        }
+        // Measured again: the view may have been laid out while the GPU was set up.
+        let (width, height) = metalView.metalLayer.fit(
+            metalView.bounds.size,
+            scale: metalView.window?.screen.scale ?? UIScreen.main.scale
+        )
         var status = KinetoStatus_Ok
         let layer = Unmanaged.passUnretained(metalView.metalLayer).toOpaque()
         renderSurface = kineto_surface_create_from_ca_metal_layer(layer, width, height, &status)
@@ -788,7 +809,11 @@ public final class KinetoPlayerViewController: UIViewController {
     }
 
     @objc private func displayLinkDidTick(_ link: CADisplayLink) {
-        let delta = lastTimestamp.map { link.timestamp - $0 } ?? 0
+        guard !isPreparingSurface else {
+            // Nothing can be drawn yet; the animation starts when it can.
+            return
+        }
+        let delta = KinetoFrameClock.delta(from: lastTimestamp, to: link.timestamp)
         lastTimestamp = link.timestamp
         do {
             try renderFrame(deltaTime: delta)
@@ -832,6 +857,73 @@ public final class KinetoPlayerViewController: UIViewController {
             return ""
         }
         return String(cString: message)
+    }
+}
+
+/// The GPU every view shares, set up once per process.
+///
+/// That takes long enough to freeze an app, so it happens off the main thread.
+/// Call from the main thread.
+enum KinetoGPU {
+    private static let queue = DispatchQueue(label: "app.kineto.runtime.gpu", qos: .userInitiated)
+    private static var isReady = false
+
+    /// Calls back on the main thread when the slow part is over, at once when it
+    /// was before. Creating the surface is what tells whether the GPU will do:
+    /// some only answer to one.
+    static func prepare(_ completion: @escaping () -> Void) {
+        if isReady {
+            completion()
+            return
+        }
+        queue.async {
+            let isPrepared = isOk(kineto_gpu_prepare())
+            DispatchQueue.main.async {
+                isReady = isReady || isPrepared
+                completion()
+            }
+        }
+    }
+}
+
+/// Time between frames, as the player sees it.
+enum KinetoFrameClock {
+    /// The longest step a frame takes, the same as on Android. A display link
+    /// stands still while the app is in the background; without a limit the
+    /// animation would jump ahead by all that time on return.
+    static let longestStep: CFTimeInterval = 0.05
+
+    static func delta(from last: CFTimeInterval?, to now: CFTimeInterval) -> CFTimeInterval {
+        guard let last else {
+            return 0
+        }
+        return min(max(now - last, 0), longestStep)
+    }
+}
+
+extension CAMetalLayer {
+    /// Sizes the layer in pixels and returns that size. Writes only what changed:
+    /// a layer that is configured again gives up its drawables.
+    func fit(_ size: CGSize, scale: CGFloat) -> (width: UInt32, height: UInt32) {
+        let width = max(1, UInt32((size.width * scale).rounded()))
+        let height = max(1, UInt32((size.height * scale).rounded()))
+        let drawable = CGSize(width: CGFloat(width), height: CGFloat(height))
+        if device == nil {
+            device = MTLCreateSystemDefaultDevice()
+        }
+        if pixelFormat != .bgra8Unorm {
+            pixelFormat = .bgra8Unorm
+        }
+        if framebufferOnly {
+            framebufferOnly = false
+        }
+        if contentsScale != scale {
+            contentsScale = scale
+        }
+        if drawableSize != drawable {
+            drawableSize = drawable
+        }
+        return (width, height)
     }
 }
 

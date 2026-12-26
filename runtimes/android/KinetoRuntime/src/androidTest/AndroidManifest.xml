@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- A window for PlayerViewTest to put a KinetoPlayerView in. -->
+        <activity
+            android:name="app.kineto.runtime.PlayerViewTest$HostActivity"
+            android:exported="false" />
+    </application>
+</manifest>

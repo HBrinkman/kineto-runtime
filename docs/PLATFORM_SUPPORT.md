@@ -77,10 +77,10 @@ Evidence: `engine/kineto_engine/tests/untrusted_files.rs` and `mutated_files.rs`
   and Android packages play them with `KinetoAudioDirector`, the Flutter view
   with `sounds:`. Plain web reports which sound fired and leaves playback to
   the page. Playback was not listened to on a device.
-- Android: a transparent document shows black (`SurfaceView` is opaque). The
-  first surface compiles GPU pipelines on the main thread; the cost on real
-  devices is unmeasured. On a busy emulator with a software GPU it took long
-  enough for Android's "isn't responding" dialog.
+- Android: a transparent document shows black (`SurfaceView` is opaque).
+- The first native view in a process compiles GPU pipelines, on a background
+  thread; the animation appears when that is done. The time it takes on real
+  devices is unmeasured. Later views reuse the result.
 - A view on any platform reports a renderer failure rather than crashing; there
   is no fallback renderer.
 - The staged Swift zip and Flutter package carry the Rust crates' license

@@ -37,6 +37,7 @@ SYMBOLS=(
   _kineto_get_active_state
   _kineto_get_active_transition
   _kineto_get_transition_progress
+  _kineto_gpu_prepare
   _kineto_hit_test_document_point
   _kineto_last_error_message
   _kineto_load

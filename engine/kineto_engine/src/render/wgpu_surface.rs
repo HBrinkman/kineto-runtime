@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use vello::peniko::color::palette;
-use vello::util::RenderContext;
 use vello::wgpu::util::TextureBlitter;
 use vello::wgpu::{SurfaceConfiguration, Texture, TextureFormat, TextureUsages, TextureView};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions};
@@ -31,6 +33,15 @@ pub enum WgpuSurfaceError {
     /// resource exists, so the host gets an error instead of an abort.
     Unsupported(String),
     Vello(vello::Error),
+    /// The renderer broke, and not for the first time on this surface.
+    Broken,
+    Document(crate::format::InvalidFlatbuffer),
+}
+
+impl From<crate::format::InvalidFlatbuffer> for WgpuSurfaceError {
+    fn from(error: crate::format::InvalidFlatbuffer) -> Self {
+        Self::Document(error)
+    }
 }
 
 /// Vello dispatches and draws indirectly: its first frame creates buffers with
@@ -78,8 +89,8 @@ impl From<vello::Error> for WgpuSurfaceError {
     }
 }
 
-/// A surface Kineto owns end to end: its own device and queue, its own target
-/// texture, its own blitter.
+/// A surface Kineto owns end to end: its own target texture and blitter, on a
+/// [`Gpu`] it shares with the other surfaces of the process.
 ///
 /// Deliberately *not* `vello::util::RenderSurface` plus `RenderContext`
 /// (issue #111). Vello's `RenderContext::device()` requests a device with
@@ -96,21 +107,198 @@ impl From<vello::Error> for WgpuSurfaceError {
 /// against the adapter's own limits, and the rest of the surface state comes
 /// with it.
 pub struct WgpuRenderSurface<'window> {
-    device: vello::wgpu::Device,
-    queue: vello::wgpu::Queue,
+    gpu: Arc<Gpu>,
     surface: vello::wgpu::Surface<'window>,
     config: SurfaceConfiguration,
     target_texture: Texture,
     target_view: TextureView,
-    blitter: TextureBlitter,
-    renderer: Renderer,
+    blitter: Arc<TextureBlitter>,
+    /// Set for the length of a draw. Still set when the next one starts, the
+    /// last one panicked.
+    drawing: bool,
+    /// How many draws panicked.
+    panics: u32,
+    /// Frames in a row the system had no texture for.
+    skipped: u32,
 }
 
-/// An instance over whatever backends this build carries.
-fn default_instance() -> vello::wgpu::Instance {
+/// A document that breaks the renderer every time stops here, rather than
+/// costing every other view a new renderer each frame.
+const MAX_PANICS: u32 = 3;
+/// About two seconds. The system may have no texture for a moment, while a
+/// surface changes size for instance; one that never has any is a failure.
+const MAX_SKIPPED: u32 = 120;
+
+/// A device and the renderer on it. Setting one up compiles every shader, which
+/// takes long enough to see, so a process has one and all its surfaces draw
+/// with it.
+struct Gpu {
+    instance: vello::wgpu::Instance,
+    adapter: vello::wgpu::Adapter,
+    device: vello::wgpu::Device,
+    queue: vello::wgpu::Queue,
+    renderer: Mutex<Renderer>,
+    /// The copy from vello's target to the screen, per screen format.
+    blitters: Mutex<HashMap<TextureFormat, Arc<TextureBlitter>>>,
+    lost: Arc<AtomicBool>,
+}
+
+static SHARED: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
+
+impl Gpu {
+    /// A device on an adapter of `instance`, one that can present to `surface`
+    /// when there is one.
+    async fn request(
+        instance: &vello::wgpu::Instance,
+        surface: Option<&vello::wgpu::Surface<'_>>,
+    ) -> Result<Self, WgpuSurfaceError> {
+        let adapter = match request_adapter(instance, surface).await {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                log_adapter_state("no adapter", instance).await;
+                return Err(error.into());
+            }
+        };
+        Self::on_adapter(instance.clone(), adapter).await
+    }
+
+    async fn on_adapter(
+        instance: vello::wgpu::Instance,
+        adapter: vello::wgpu::Adapter,
+    ) -> Result<Self, WgpuSurfaceError> {
+        let info = adapter.get_info();
+        let downlevel = adapter.get_downlevel_capabilities();
+        if let Err(error) = require_vello_downlevel_flags(downlevel.flags) {
+            diagnostic(&format!(
+                "[kineto] surface: {:?}/{} cannot run vello (downlevel flags {:?})",
+                info.backend, info.name, downlevel.flags
+            ));
+            return Err(error);
+        }
+        let (device, queue) = match request_device(&adapter).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                diagnostic(&format!(
+                    "[kineto] surface: {:?}/{} rejected the device request",
+                    info.backend, info.name
+                ));
+                return Err(error.into());
+            }
+        };
+        let lost = Arc::new(AtomicBool::new(false));
+        device.set_device_lost_callback({
+            let lost = lost.clone();
+            move |_, message| {
+                diagnostic(&format!("[kineto] surface: device lost: {message}"));
+                lost.store(true, Ordering::Relaxed);
+            }
+        });
+        let renderer = Renderer::new(
+            &device,
+            RendererOptions {
+                use_cpu: false,
+                antialiasing_support: AaSupport::area_only(),
+                num_init_threads: NonZeroUsize::new(1),
+                pipeline_cache: None,
+            },
+        )?;
+        let gpu = Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            renderer: Mutex::new(renderer),
+            blitters: Mutex::default(),
+            lost,
+        };
+        // The format Apple's layers have, and most Android ones the other.
+        gpu.blitter(if cfg!(target_vendor = "apple") {
+            TextureFormat::Bgra8Unorm
+        } else {
+            TextureFormat::Rgba8Unorm
+        });
+        Ok(gpu)
+    }
+
+    fn blitter(&self, format: TextureFormat) -> Arc<TextureBlitter> {
+        let mut blitters = self.blitters.lock().unwrap_or_else(PoisonError::into_inner);
+        blitters
+            .entry(format)
+            .or_insert_with(|| Arc::new(TextureBlitter::new(&self.device, format)))
+            .clone()
+    }
+
+    /// Whether nothing can be drawn with it any more: the device is gone, or a
+    /// panic left the renderer half way.
+    fn is_broken(&self) -> bool {
+        self.renderer.is_poisoned() || self.lost.load(Ordering::Relaxed)
+    }
+
+    /// The process's device, set up on the first call.
+    fn shared() -> Result<Arc<Self>, WgpuSurfaceError> {
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(gpu) = shared.as_ref() {
+            if !gpu.is_broken() {
+                return Ok(gpu.clone());
+            }
+        }
+        let gpu = match shared.take() {
+            // The same instance: the surfaces that exist belong to it.
+            Some(broken) => pollster::block_on(Self::on_adapter(
+                broken.instance.clone(),
+                broken.adapter.clone(),
+            )),
+            None => pollster::block_on(Self::request(&platform_instance(), None)),
+        }?;
+        let gpu = Arc::new(gpu);
+        *shared = Some(gpu.clone());
+        Ok(gpu)
+    }
+
+    /// The shared device, or one of its own for a surface the shared one cannot
+    /// present to.
+    fn for_surface<'window>(
+        target: impl Fn(
+            &vello::wgpu::Instance,
+        )
+            -> Result<vello::wgpu::Surface<'window>, vello::wgpu::CreateSurfaceError>,
+    ) -> Result<(Arc<Self>, vello::wgpu::Surface<'window>), WgpuSurfaceError> {
+        match Self::shared() {
+            Ok(gpu) => {
+                let surface = target(&gpu.instance).map_err(vello::Error::from)?;
+                if gpu.adapter.is_surface_supported(&surface) {
+                    return Ok((gpu, surface));
+                }
+            }
+            Err(error @ WgpuSurfaceError::Unsupported(_)) => return Err(error),
+            // An adapter may only show itself to a surface.
+            Err(_) => {}
+        }
+        let instance = platform_instance();
+        let surface = target(&instance).map_err(vello::Error::from)?;
+        let gpu = pollster::block_on(Self::request(&instance, Some(&surface)))?;
+        Ok((Arc::new(gpu), surface))
+    }
+}
+
+/// Sets the GPU up ahead of the first surface. Blocks while the shaders compile,
+/// so it belongs on a background thread; a surface created meanwhile waits.
+pub fn prepare_gpu() -> Result<(), WgpuSurfaceError> {
+    Gpu::shared().map(|_| ())
+}
+
+/// An instance over the backends this platform draws with.
+fn platform_instance() -> vello::wgpu::Instance {
+    let backends = if cfg!(target_vendor = "apple") {
+        vello::wgpu::Backends::METAL
+    } else if cfg!(target_os = "android") {
+        vello::wgpu::Backends::VULKAN | vello::wgpu::Backends::GL
+    } else {
+        vello::wgpu::Backends::from_env().unwrap_or_default()
+    };
     vello::wgpu::Instance::new(vello::wgpu::InstanceDescriptor {
         display: None,
-        backends: vello::wgpu::Backends::from_env().unwrap_or_default(),
+        backends,
         flags: vello::wgpu::InstanceFlags::from_build_config().with_env(),
         memory_budget_thresholds: vello::wgpu::MemoryBudgetThresholds::default(),
         backend_options: vello::wgpu::BackendOptions::from_env_or_default(),
@@ -183,69 +371,16 @@ fn preferred_alpha_mode(
 }
 
 impl<'window> WgpuRenderSurface<'window> {
-    pub async fn new(
-        target: impl Into<vello::wgpu::SurfaceTarget<'window>>,
+    /// Sets up the surface `target` creates on the instance it is given.
+    pub(crate) fn create(
         size: SurfaceSize,
+        target: impl Fn(
+            &vello::wgpu::Instance,
+        )
+            -> Result<vello::wgpu::Surface<'window>, vello::wgpu::CreateSurfaceError>,
     ) -> Result<Self, WgpuSurfaceError> {
-        let instance = default_instance();
-        let surface = instance
-            .create_surface(target)
-            .map_err(vello::Error::from)?;
-        Self::from_instance_and_surface(&instance, surface, size).await
-    }
-
-    pub async fn from_wgpu_surface(
-        surface: vello::wgpu::Surface<'window>,
-        size: SurfaceSize,
-    ) -> Result<Self, WgpuSurfaceError> {
-        let instance = default_instance();
-        Self::from_instance_and_surface(&instance, surface, size).await
-    }
-
-    pub(crate) async fn from_context_and_wgpu_surface(
-        context: RenderContext,
-        surface: vello::wgpu::Surface<'window>,
-        size: SurfaceSize,
-    ) -> Result<Self, WgpuSurfaceError> {
-        // The context is only here for its instance: the surface was created
-        // from it, so the adapter has to come from the same one.
-        Self::from_instance_and_surface(&context.instance, surface, size).await
-    }
-
-    pub(crate) async fn from_instance_and_surface(
-        instance: &vello::wgpu::Instance,
-        surface: vello::wgpu::Surface<'window>,
-        size: SurfaceSize,
-    ) -> Result<Self, WgpuSurfaceError> {
-        let adapter = match request_adapter(instance, Some(&surface)).await {
-            Ok(adapter) => adapter,
-            Err(error) => {
-                log_adapter_state("no adapter", instance).await;
-                return Err(error.into());
-            }
-        };
-
-        let info = adapter.get_info();
-        let downlevel = adapter.get_downlevel_capabilities();
-        if let Err(error) = require_vello_downlevel_flags(downlevel.flags) {
-            diagnostic(&format!(
-                "[kineto] surface: {:?}/{} cannot run vello (downlevel flags {:?})",
-                info.backend, info.name, downlevel.flags
-            ));
-            return Err(error);
-        }
-        let (device, queue) = match request_device(&adapter).await {
-            Ok(pair) => pair,
-            Err(error) => {
-                diagnostic(&format!(
-                    "[kineto] surface: {:?}/{} rejected the device request",
-                    info.backend, info.name
-                ));
-                return Err(error.into());
-            }
-        };
-
-        let capabilities = surface.get_capabilities(&adapter);
+        let (gpu, surface) = Gpu::for_surface(target)?;
+        let capabilities = surface.get_capabilities(&gpu.adapter);
         let alpha_mode = preferred_alpha_mode(&capabilities.alpha_modes);
         let format = capabilities
             .formats
@@ -262,30 +397,45 @@ impl<'window> WgpuRenderSurface<'window> {
             alpha_mode,
             view_formats: vec![],
         };
-        surface.configure(&device, &config);
+        surface.configure(&gpu.device, &config);
 
-        let (target_texture, target_view) = create_targets(size.width, size.height, &device);
-        let blitter = TextureBlitter::new(&device, format);
-        let renderer = Renderer::new(
-            &device,
-            RendererOptions {
-                use_cpu: false,
-                antialiasing_support: AaSupport::area_only(),
-                num_init_threads: NonZeroUsize::new(1),
-                pipeline_cache: None,
-            },
-        )?;
-
+        let (target_texture, target_view) = create_targets(size.width, size.height, &gpu.device);
+        let blitter = gpu.blitter(format);
         Ok(Self {
-            device,
-            queue,
+            gpu,
             surface,
             config,
             target_texture,
             target_view,
             blitter,
-            renderer,
+            drawing: false,
+            panics: 0,
+            skipped: 0,
         })
+    }
+
+    /// Moves the surface to a new device after another surface, or the system,
+    /// broke the one it was on.
+    fn recover(&mut self) -> Result<(), WgpuSurfaceError> {
+        let shared = Gpu::shared()?;
+        self.gpu = if shared.instance == self.gpu.instance {
+            shared
+        } else {
+            Arc::new(pollster::block_on(Gpu::on_adapter(
+                self.gpu.instance.clone(),
+                self.gpu.adapter.clone(),
+            ))?)
+        };
+        self.blitter = self.gpu.blitter(self.config.format);
+        self.configure();
+        Ok(())
+    }
+
+    fn configure(&mut self) {
+        let device = &self.gpu.device;
+        (self.target_texture, self.target_view) =
+            create_targets(self.config.width, self.config.height, device);
+        self.surface.configure(device, &self.config);
     }
 
     #[cfg(target_vendor = "apple")]
@@ -299,21 +449,10 @@ impl<'window> WgpuRenderSurface<'window> {
         layer: *mut std::ffi::c_void,
         size: SurfaceSize,
     ) -> Result<WgpuRenderSurface<'static>, WgpuSurfaceError> {
-        let instance = vello::wgpu::Instance::new(vello::wgpu::InstanceDescriptor {
-            display: None,
-            backends: vello::wgpu::Backends::METAL,
-            flags: vello::wgpu::InstanceFlags::from_build_config().with_env(),
-            memory_budget_thresholds: vello::wgpu::MemoryBudgetThresholds::default(),
-            backend_options: vello::wgpu::BackendOptions::from_env_or_default(),
-        });
-        let surface = unsafe {
+        WgpuRenderSurface::create(size, |instance| unsafe {
             instance
                 .create_surface_unsafe(vello::wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
-        }
-        .map_err(vello::Error::from)?;
-        pollster::block_on(WgpuRenderSurface::from_instance_and_surface(
-            &instance, surface, size,
-        ))
+        })
     }
 
     pub fn size(&self) -> SurfaceSize {
@@ -324,19 +463,48 @@ impl<'window> WgpuRenderSurface<'window> {
     }
 
     pub fn resize(&mut self, size: SurfaceSize) {
+        // Hosts call this on every layout pass, and a new configuration throws
+        // away the textures the system still had ready.
+        if size == self.size() {
+            return;
+        }
         self.config.width = size.width;
         self.config.height = size.height;
-        let (texture, view) = create_targets(size.width, size.height, &self.device);
-        self.target_texture = texture;
-        self.target_view = view;
-        self.surface.configure(&self.device, &self.config);
+        self.configure();
     }
 
+    /// Draws a scene. A frame the system has no texture for is skipped, which
+    /// is not an error: the next one is due in a moment.
     pub fn render_scene(&mut self, render_scene: &RenderScene) -> Result<(), WgpuSurfaceError> {
         let size = self.size();
         if SurfaceSize::new(size.width, size.height).is_none() {
             return Err(WgpuSurfaceError::InvalidSize);
         }
+
+        if std::mem::replace(&mut self.drawing, true) {
+            self.panics += 1;
+        }
+        if self.panics >= MAX_PANICS {
+            return Err(WgpuSurfaceError::Broken);
+        }
+        let result = self.draw(render_scene, size);
+        self.drawing = false;
+        result
+    }
+
+    fn draw(
+        &mut self,
+        render_scene: &RenderScene,
+        size: SurfaceSize,
+    ) -> Result<(), WgpuSurfaceError> {
+        if self.gpu.is_broken() {
+            self.recover()?;
+        }
+        // Asked for before anything is drawn, so a view nobody can see costs
+        // no GPU time.
+        let Some(frame) = self.next_texture()? else {
+            return Ok(());
+        };
 
         // Fit the document to the drawable instead of drawing it 1:1 in the
         // corner (issue #111 parity audit §5.10).
@@ -344,9 +512,14 @@ impl<'window> WgpuRenderSurface<'window> {
             render_scene,
             Some((size.width as f64, size.height as f64)),
         );
-        self.renderer.render_to_texture(
-            &self.device,
-            &self.queue,
+        let gpu = self.gpu.clone();
+        // Another view broke the renderer just now. The next frame recovers.
+        let Ok(mut renderer) = gpu.renderer.lock() else {
+            return Ok(());
+        };
+        renderer.render_to_texture(
+            &gpu.device,
+            &gpu.queue,
             &scene,
             &self.target_view,
             &RenderParams {
@@ -361,39 +534,50 @@ impl<'window> WgpuRenderSurface<'window> {
                 antialiasing_method: AaConfig::Area,
             },
         )?;
+        drop(renderer);
 
-        let frame = match self.surface.get_current_texture() {
-            vello::wgpu::CurrentSurfaceTexture::Success(frame)
-            | vello::wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            vello::wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(WgpuSurfaceError::FrameUnavailable("surface timeout"));
-            }
-            vello::wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(WgpuSurfaceError::FrameUnavailable("surface occluded"));
-            }
-            vello::wgpu::CurrentSurfaceTexture::Outdated => {
-                return Err(WgpuSurfaceError::FrameUnavailable("surface outdated"));
-            }
-            vello::wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(WgpuSurfaceError::FrameUnavailable("surface lost"));
-            }
-            vello::wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(WgpuSurfaceError::FrameUnavailable("surface validation"));
-            }
-        };
         let frame_view = frame
             .texture
             .create_view(&vello::wgpu::TextureViewDescriptor::default());
         let mut encoder =
-            self.device
+            gpu.device
                 .create_command_encoder(&vello::wgpu::CommandEncoderDescriptor {
                     label: Some("kineto_engine.render_surface.blit"),
                 });
         self.blitter
-            .copy(&self.device, &mut encoder, &self.target_view, &frame_view);
-        self.queue.submit([encoder.finish()]);
+            .copy(&gpu.device, &mut encoder, &self.target_view, &frame_view);
+        gpu.queue.submit([encoder.finish()]);
         frame.present();
         Ok(())
+    }
+
+    /// The texture to draw the next frame into, or `None` to skip the frame.
+    fn next_texture(&mut self) -> Result<Option<vello::wgpu::SurfaceTexture>, WgpuSurfaceError> {
+        use vello::wgpu::CurrentSurfaceTexture::{
+            Lost, Occluded, Outdated, Success, Suboptimal, Timeout, Validation,
+        };
+        let mut next = self.surface.get_current_texture();
+        if matches!(next, Outdated | Lost) {
+            // The window changed under the surface, on a rotation for instance.
+            self.surface.configure(&self.gpu.device, &self.config);
+            next = self.surface.get_current_texture();
+        }
+        let reason = match next {
+            Success(frame) | Suboptimal(frame) => {
+                self.skipped = 0;
+                return Ok(Some(frame));
+            }
+            Occluded => return Ok(None),
+            Timeout => "surface timeout",
+            Outdated => "surface outdated",
+            Lost => return Err(WgpuSurfaceError::FrameUnavailable("surface lost")),
+            Validation => return Err(WgpuSurfaceError::FrameUnavailable("surface validation")),
+        };
+        self.skipped += 1;
+        if self.skipped > MAX_SKIPPED {
+            return Err(WgpuSurfaceError::FrameUnavailable(reason));
+        }
+        Ok(None)
     }
 }
 
@@ -442,27 +626,6 @@ fn create_targets(width: u32, height: u32, device: &vello::wgpu::Device) -> (Tex
     });
     let target_view = target_texture.create_view(&vello::wgpu::TextureViewDescriptor::default());
     (target_texture, target_view)
-}
-
-#[cfg(target_vendor = "apple")]
-/// Creates a wgpu surface from a retained `CAMetalLayer` pointer.
-///
-/// # Safety
-///
-/// `layer` must be a valid `CAMetalLayer` and must outlive the returned
-/// `Surface`. The call must run on the Apple main thread, matching wgpu's
-/// Metal surface requirements.
-pub unsafe fn surface_from_ca_metal_layer(
-    context: &RenderContext,
-    layer: *mut std::ffi::c_void,
-) -> Result<vello::wgpu::Surface<'static>, vello::wgpu::CreateSurfaceError> {
-    // Safety: Caller guarantees the pointer is a live CAMetalLayer with a
-    // lifetime at least as long as the returned surface.
-    unsafe {
-        context
-            .instance
-            .create_surface_unsafe(vello::wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
-    }
 }
 
 #[cfg(test)]

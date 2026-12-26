@@ -42,6 +42,7 @@ export const kineto_document_point: (a: number, b: number, c: number, d: number,
 export const kineto_get_active_state: (a: number, b: number, c: number, d: number) => number;
 export const kineto_get_active_transition: (a: number, b: number, c: number, d: number) => number;
 export const kineto_get_transition_progress: (a: number, b: number, c: number) => number;
+export const kineto_gpu_prepare: () => number;
 export const kineto_hit_test_document_point: (a: number, b: number, c: number, d: number, e: number) => number;
 export const kineto_last_error_message: (a: number) => number;
 export const kineto_load: (a: number, b: number, c: number) => number;

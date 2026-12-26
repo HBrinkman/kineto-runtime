@@ -9,7 +9,8 @@ use jni::JNIEnv;
 use super::c::{
     kineto_active_audio_clips, kineto_advance, kineto_animations, kineto_audio_assets,
     kineto_audio_events, kineto_background_color, kineto_destroy, kineto_document_point, kineto_get_active_state,
-    kineto_get_active_transition, kineto_get_transition_progress, kineto_hit_test_document_point,
+    kineto_get_active_transition, kineto_get_transition_progress, kineto_gpu_prepare,
+    kineto_hit_test_document_point,
     kineto_last_error_message, kineto_load, kineto_machine_inputs, kineto_override_scalar,
     kineto_pause, kineto_play, kineto_pointer_event, kineto_pointer_moved, kineto_render,
     kineto_retain,
@@ -245,6 +246,14 @@ pub extern "system" fn Java_app_kineto_runtime_KinetoRuntimeJni_nativeLastError(
         }
     };
     new_jstring(&mut env, message)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_kineto_runtime_KinetoRuntimeJni_nativePrepareGpu(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    kineto_gpu_prepare() as jint
 }
 
 #[no_mangle]
