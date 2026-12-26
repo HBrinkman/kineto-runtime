@@ -82,7 +82,7 @@ paths and generated output:
 | 2026-12-25 | `432ee1e024cd248b74bbec58e95993b30a2c3cdb` (runtime paths) | checks for damaged and hostile files; web package rebuilt here |
 | 2026-12-25 | `f26fc43b8cde1fedc117adc92eeab4fd51f174f1` (runtime paths) | assets decoded once per player, one shared GPU device prepared off the main thread, frame-loop fixes on iOS and Android |
 | 2026-12-25 | `a97bbf15cd0065807cda00515fbbc00932314612` (runtime paths) | the same answers and errors on every platform; web package rebuilt here |
-| 2026-12-26 | `00701b217823e6bf13fb01f6baa01ea9699d7018` (runtime paths) | files made for a newer runtime are refused; web package rebuilt here |
+| 2026-12-26 | `226cbf9fb00d4847e1b51d6a90c1907f774a0a22` (runtime paths) | files made for a newer runtime are refused; web package rebuilt here |
 
 That sync also brings `packages/kineto_runtime/example/assets/gallery/*.kvk`,
 generated from plain shapes by a test in the source repository. `text.kvk`
