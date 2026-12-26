@@ -97,7 +97,7 @@ pub fn render(
 
     reset_state(&ctx);
     ctx.clear_rect(0.0, 0.0, width as f64, height as f64);
-    // The artboard background (issue #233): the whole canvas, letterbox
+    // The artboard background: the whole canvas, letterbox
     // included. Canvas2D takes straight alpha and premultiplies itself.
     if let Some([r, g, b, a]) = scene.background {
         ctx.set_fill_style_str(&css_color(RenderColor { r, g, b, a }));

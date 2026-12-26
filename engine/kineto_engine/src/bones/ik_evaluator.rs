@@ -48,12 +48,12 @@ impl RuntimeIkChain {
 pub struct RuntimeIkTarget {
     pub id: String,
     pub position: Point2,
-    /// How far an input may carry this point, centred on `position`
-    /// (issue #74). Zero is a plain point.
+    /// How far an input may carry this point, centred on `position`.
+    /// Zero is a plain point.
     pub extent: (f64, f64),
     /// The Group node that carries this target through the Scene, if any.
     pub parent_id: Option<String>,
-    /// Whether this target catches touch (issue #74).
+    /// Whether this target catches touch.
     pub interactive: bool,
 }
 
@@ -318,8 +318,8 @@ fn solve_two_bone(
     let alpha = cos_alpha.clamp(-1.0, 1.0).acos();
 
     // Which side the elbow folds to. The runtime hardcoded one, so a chain
-    // authored to bend the other way flipped on device (issue #111 parity
-    // audit §4). `resolveTwoBoneBendSign` in `ik_two_bone.dart:127` is the
+    // authored to bend the other way flipped on device.
+    // `resolveTwoBoneBendSign` in `ik_two_bone.dart:127` is the
     // rule: an authored direction wins, and 0 falls back to reading the rest
     // pose — which the caller has already done.
     let root_world_rot = dy.atan2(dx) - std::f64::consts::PI / 2.0 - bend_sign * alpha;

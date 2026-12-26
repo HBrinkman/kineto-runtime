@@ -30,8 +30,8 @@ export class KinetoWasmPlayer {
      */
     audioEvents(): Array<any>;
     /**
-     * The artboard background as straight RGBA bytes `[r, g, b, a]`
-     * (issue #233); `[0, 0, 0, 0]` is transparent.
+     * The artboard background as straight RGBA bytes `[r, g, b, a]`;
+     * `[0, 0, 0, 0]` is transparent.
      */
     backgroundColor(): Uint8Array;
     /**
@@ -39,7 +39,7 @@ export class KinetoWasmPlayer {
      * (what `renderToCanvas` drew into) to document space, for
      * `pointerEvent`. Returns `[x, y]`.
      */
-    documentPoint(x: number, y: number, surface_width: number, surface_height: number): Float64Array;
+    documentPoint(surface_width: number, surface_height: number, x: number, y: number): Float64Array;
     hitTestDocumentPoint(x: number, y: number): string | undefined;
     /**
      * Whether the timeline is playing (not paused or stopped).
@@ -76,7 +76,7 @@ export class KinetoWasmPlayer {
     play(): void;
     /**
      * Deliver a pointer event at a document point; returns how many
-     * listeners fired (issue #74).
+     * listeners fired.
      */
     pointerEvent(event: string, x: number, y: number): number;
     /**
@@ -104,11 +104,6 @@ export class KinetoWasmPlayer {
      * returns `InvalidArgument`.
      */
     selectAnimation(animation_id: string): void;
-    /**
-     * Test hook: blur with the sampled gaussian (what a browser without
-     * `CanvasRenderingContext2D.filter` gets) even where `filter` exists.
-     */
-    setBlurFallback(enabled: boolean): void;
     setBool(state_machine_id: string, input_name: string, value: boolean): void;
     setNumber(state_machine_id: string, input_name: string, value: number): void;
     setTrigger(state_machine_id: string, input_name: string): void;
@@ -118,8 +113,7 @@ export class KinetoWasmPlayer {
      */
     stateMachines(): Array<any>;
     /**
-     * Take the sounds fired since the last call, as an array of event ids
-     * (issue #111).
+     * Take the sounds fired since the last call, as an array of event ids.
      *
      * A `.kvk` carries no audio bytes: the runtime says *which* sound fired
      * and the page plays whatever it ships for that event. Draining, so a
@@ -127,6 +121,10 @@ export class KinetoWasmPlayer {
      * de-duplicated — the same sound twice is two firings.
      */
     takeFiredAudioEvents(): Array<any>;
+    /**
+     * Progress of the running transition in `0..1`, and 0 without one. Throws for
+     * a machine the document does not have.
+     */
     transitionProgress(state_machine_id: string): number;
 }
 
@@ -135,6 +133,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_kinetowasmplayer_free: (a: number, b: number) => void;
+    readonly kinetowasmplayer___setBlurFallback: (a: number, b: number) => void;
     readonly kinetowasmplayer_activeAudioClips: (a: number) => [number, number, number];
     readonly kinetowasmplayer_activeState: (a: number, b: number, c: number) => [number, number];
     readonly kinetowasmplayer_activeTransition: (a: number, b: number, c: number) => [number, number];
@@ -157,13 +156,12 @@ export interface InitOutput {
     readonly kinetowasmplayer_renderToCanvas: (a: number, b: number, c: number) => [number, number];
     readonly kinetowasmplayer_renderToCanvasElement: (a: number, b: any) => [number, number];
     readonly kinetowasmplayer_selectAnimation: (a: number, b: number, c: number) => [number, number];
-    readonly kinetowasmplayer_setBlurFallback: (a: number, b: number) => void;
     readonly kinetowasmplayer_setBool: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly kinetowasmplayer_setNumber: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly kinetowasmplayer_setTrigger: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly kinetowasmplayer_stateMachines: (a: number) => [number, number, number];
     readonly kinetowasmplayer_takeFiredAudioEvents: (a: number) => any;
-    readonly kinetowasmplayer_transitionProgress: (a: number, b: number, c: number) => number;
+    readonly kinetowasmplayer_transitionProgress: (a: number, b: number, c: number) => [number, number, number];
     readonly kineto_active_audio_clips: (a: number) => number;
     readonly kineto_advance: (a: number, b: number) => number;
     readonly kineto_animations: (a: number) => number;
@@ -177,14 +175,16 @@ export interface InitOutput {
     readonly kineto_get_transition_progress: (a: number, b: number, c: number) => number;
     readonly kineto_gpu_prepare: () => number;
     readonly kineto_hit_test_document_point: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly kineto_is_playing: (a: number) => number;
     readonly kineto_last_error_message: (a: number) => number;
     readonly kineto_load: (a: number, b: number, c: number) => number;
+    readonly kineto_load_last_error_message: () => number;
     readonly kineto_machine_inputs: (a: number, b: number) => number;
     readonly kineto_override_scalar: (a: number, b: number, c: number, d: number) => number;
     readonly kineto_pause: (a: number) => number;
     readonly kineto_play: (a: number) => number;
     readonly kineto_pointer_event: (a: number, b: number, c: number, d: number, e: number) => number;
-    readonly kineto_pointer_moved: (a: number, b: number, c: number) => number;
+    readonly kineto_pointer_moved: (a: number, b: number, c: number, d: number) => number;
     readonly kineto_render: (a: number, b: number) => number;
     readonly kineto_retain: (a: number) => number;
     readonly kineto_select_animation: (a: number, b: number) => number;

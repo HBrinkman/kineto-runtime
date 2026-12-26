@@ -3,146 +3,98 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
-Future<Object?> createWasmPlayer(Uint8List bytes) async {
-  final bridge = await _waitForBridge();
-  if (bridge == null) return null;
-  final promise = bridge.callMethod<JSPromise<JSAny?>>(
-    'createPlayer'.toJS,
-    bytes.toJS,
-  );
-  return (await promise.toDart) as Object?;
+import 'package:web/web.dart' as web;
+
+import 'kineto_player.dart';
+
+const _bridgeName = '__kinetoRuntimeBridge';
+const _script = 'assets/packages/kineto_runtime/web/kineto_runtime_bridge.js';
+
+Future<void>? _loading;
+int _attempts = 0;
+
+/// Adds the script that loads the engine, and waits until it ran. Fails when the
+/// browser cannot fetch it; the next call then tries again.
+Future<void> loadKinetoBridge() {
+  if (globalContext.has(_bridgeName)) return Future.value();
+  return _loading ??= _addScript().whenComplete(() => _loading = null);
 }
 
-void advanceWasmPlayer(Object player, double deltaSeconds) {
-  _jsPlayer(player).callMethod<JSAny?>('advance'.toJS, deltaSeconds.toJS);
+Future<void> _addScript() {
+  final done = Completer<void>();
+  final script = web.HTMLScriptElement()
+    ..type = 'module'
+    // A browser may remember that a module failed, by its address.
+    ..src = _attempts == 0 ? _script : '$_script?retry=$_attempts';
+  _attempts += 1;
+  script.onload = (() {
+    if (globalContext.has(_bridgeName)) {
+      done.complete();
+    } else {
+      done.completeError(_engineUnavailable('$_script did not run'));
+    }
+  }).toJS;
+  script.onerror = ((JSAny? _) {
+    script.remove();
+    done.completeError(_engineUnavailable('$_script could not be fetched'));
+  }).toJS;
+  web.document.head!.appendChild(script);
+  return done.future;
 }
 
-void setWasmBool(
-  Object player,
-  String stateMachineId,
-  String inputName,
-  bool value,
-) {
-  _jsPlayer(player).callMethod<JSAny?>(
-    'setBool'.toJS,
-    stateMachineId.toJS,
-    inputName.toJS,
-    value.toJS,
-  );
-}
-
-void setWasmNumber(
-  Object player,
-  String stateMachineId,
-  String inputName,
-  double value,
-) {
-  _jsPlayer(player).callMethod<JSAny?>(
-    'setNumber'.toJS,
-    stateMachineId.toJS,
-    inputName.toJS,
-    value.toJS,
-  );
-}
-
-int wasmPointerEvent(Object player, String event, double x, double y) =>
-    _jsPlayer(player)
-        .callMethod<JSNumber>(
-          'pointerEvent'.toJS,
-          event.toJS,
-          x.toJS,
-          y.toJS,
-        )
-        .toDartInt;
-
-void setWasmTrigger(Object player, String stateMachineId, String inputName) {
-  _jsPlayer(player).callMethod<JSAny?>(
-    'setTrigger'.toJS,
-    stateMachineId.toJS,
-    inputName.toJS,
-  );
-}
-
-String? getWasmActiveState(Object player, String stateMachineId) =>
-    _optionalString(
-      _jsPlayer(player).callMethod<JSAny?>(
-        'activeState'.toJS,
-        stateMachineId.toJS,
-      ),
+KinetoRuntimeException _engineUnavailable(String reason) =>
+    KinetoRuntimeException(
+      KinetoStatus.unsupported,
+      'The Kineto web engine is not available: $reason',
     );
 
-String? getWasmActiveTransition(Object player, String stateMachineId) =>
-    _optionalString(
-      _jsPlayer(player).callMethod<JSAny?>(
-        'activeTransition'.toJS,
-        stateMachineId.toJS,
-      ),
-    );
-
-double getWasmTransitionProgress(Object player, String stateMachineId) {
-  final result = _jsPlayer(player).callMethod<JSNumber>(
-    'transitionProgress'.toJS,
-    stateMachineId.toJS,
-  );
-  return result.toDartDouble;
-}
-
-String? hitTestWasmDocumentPoint(Object player, double x, double y) =>
-    _optionalString(
-      _jsPlayer(player).callMethod<JSAny?>(
-        'hitTestDocumentPoint'.toJS,
-        x.toJS,
-        y.toJS,
-      ),
-    );
-
-void disposeWasmPlayer(Object player) {
-  _jsPlayer(player).callMethod<JSAny?>('free'.toJS);
-}
-
-void renderWasmToCanvas(Object player, String canvasId) {
-  _jsPlayer(player).callMethod<JSAny?>('renderToCanvas'.toJS, canvasId.toJS);
-}
-
-JSObject _jsPlayer(Object player) => player as JSObject;
-
-String? _optionalString(JSAny? value) {
-  if (value.isUndefinedOrNull) return null;
-  return (value as JSString).toDart;
-}
-
-Future<JSObject?> _waitForBridge() async {
-  for (var attempt = 0; attempt < 50; attempt += 1) {
-    final bridge =
-        globalContext.getProperty<JSObject?>('__kinetoRuntimeBridge'.toJS);
-    if (bridge != null) return bridge;
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+Future<Object> createWasmPlayer(Uint8List bytes) async {
+  await loadKinetoBridge();
+  final bridge = globalContext.getProperty<JSObject>(_bridgeName.toJS);
+  try {
+    final player = await bridge
+        .callMethod<JSPromise<JSObject>>('createPlayer'.toJS, bytes.toJS)
+        .toDart;
+    return player;
+  } on Object catch (error) {
+    // The engine names its own failures. Anything else is the engine missing.
+    throw _statusOf(error) == null
+        ? _engineUnavailable('$error')
+        : _exception(error, KinetoStatus.loadFailed);
   }
-  return null;
-}
-
-/// Whether the loaded `KinetoWasmPlayer` has a method called [name]. The pkg is
-/// rebuilt separately from this package, so newer exports are detected, not
-/// assumed.
-bool wasmHasMethod(Object player, String name) {
-  final value = _jsPlayer(player).getProperty<JSAny?>(name.toJS);
-  return value != null && value.typeofEquals('function');
 }
 
 /// Calls [name] on the wasm player and converts the answer to Dart: arrays to
 /// lists, plain objects to maps, typed arrays to typed data, undefined to null.
-Object? callWasm(Object player, String name, [List<Object?> args = const []]) {
-  final result = _jsPlayer(player).callMethodVarArgs<JSAny?>(
-    name.toJS,
-    [for (final arg in args) arg.jsify()],
-  );
-  return result.dartify();
+Object? callWasm(
+  Object player,
+  String name, [
+  List<Object?> args = const [],
+  KinetoStatus failure = KinetoStatus.invalidArgument,
+]) {
+  try {
+    return (player as JSObject).callMethodVarArgs<JSAny?>(
+      name.toJS,
+      [for (final arg in args) arg.jsify()],
+    ).dartify();
+  } on Object catch (error) {
+    throw _exception(error, failure);
+  }
 }
 
-/// Draws into [canvas], an `HTMLCanvasElement`, without a lookup by id.
-void renderWasmToCanvasElement(Object player, Object canvas) {
-  _jsPlayer(player).callMethod<JSAny?>(
-    'renderToCanvasElement'.toJS,
-    canvas as JSObject,
-  );
+KinetoRuntimeException _exception(Object error, KinetoStatus failure) {
+  final name = _statusOf(error);
+  final status = KinetoStatus.values.where((it) => it.name == name).firstOrNull;
+  final message = _property(error, 'message') ?? '$error';
+  return KinetoRuntimeException(status ?? failure, message);
+}
+
+/// The `status` of a `KinetoError` the engine threw, null for any other error.
+String? _statusOf(Object error) => _property(error, 'status');
+
+String? _property(Object error, String name) {
+  final value = error as JSAny?;
+  if (!value.isA<JSObject>()) return null;
+  final property = (value as JSObject).getProperty<JSAny?>(name.toJS);
+  return property.isA<JSString>() ? (property as JSString).toDart : null;
 }

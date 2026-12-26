@@ -1,4 +1,4 @@
-//! Transitions land on the editor's own numbers (issues #382, #391, #392).
+//! Transitions land on the editor's own numbers.
 //!
 //! Replays `transition_parity.kvk` against the table the Logic preview wrote
 //! (`test/tool/transition_parity_fixture_test.dart`): same frames, same host

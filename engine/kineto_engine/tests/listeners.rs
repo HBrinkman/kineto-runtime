@@ -1,4 +1,4 @@
-//! Issue #74: a tap drives an input, with no host code in between.
+//! A tap drives an input, with no host code in between.
 
 use kineto_engine::format::generated::kineto::{
     finish_document_buffer, Document, DocumentArgs, IkTarget, IkTargetArgs, InputKind,

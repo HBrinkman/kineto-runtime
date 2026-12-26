@@ -1,4 +1,4 @@
-//! Runtime half of the layered parity fixture (issue #98).
+//! Runtime half of the layered parity fixture.
 //!
 //! Loads `body_face_mouth.kvk` — the bytes the editor's exporter produced —
 //! and answers the same pose table the editor answers,
@@ -201,7 +201,7 @@ fn every_layer_advances_on_its_own_clock() {
 
 #[test]
 fn a_legacy_single_layer_document_is_untouched() {
-    // The append-only schema change must leave a pre-#98 file reading exactly
+    // The append-only schema change must leave an older file reading exactly
     // as it did: one effective base layer, no extras.
     let bytes = include_bytes!("fixtures/animated_sample.kvk").to_vec();
     let player = KinetoPlayer::load(bytes).expect("legacy fixture should load");

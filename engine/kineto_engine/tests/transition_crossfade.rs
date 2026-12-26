@@ -1,4 +1,4 @@
-//! Transitions crossfade rather than cutting (issue #111 parity audit §5.1).
+//! Transitions crossfade rather than cutting.
 //!
 //! `eased_progress` existed from the day the transition manager was written
 //! and its only caller was a test: the runtime kept the *source* state active
@@ -51,8 +51,8 @@ fn a_running_transition_blends_the_two_clips() {
 }
 
 /// `enabled` is deliberately ignored, matching
-/// `state_machine_evaluator.dart:219-225`. The toggle was removed from the UI
-/// in issue #42, so a document saved while it existed carries `enabled: false`
+/// `state_machine_evaluator.dart:219-225`. The toggle was removed from the UI,
+/// so a document saved while it existed carries `enabled: false`
 /// on a transition every editor surface still shows as live — and the runtime
 /// used to refuse to fire it.
 #[test]
@@ -291,7 +291,7 @@ fn box_node<'a>(
 /// Every existing test stopped at the state id, so a machine that transitioned
 /// correctly while the frame kept posing the old clip would have passed all of
 /// them — which is exactly the shape of "the state changes in Kineto's test
-/// mode but nothing moves in the app" (issue #111).
+/// mode but nothing moves in the app".
 #[test]
 fn flipping_a_boolean_poses_the_destination_clip() {
     let mut player = KinetoPlayer::load(build_bool_doc()).expect("document should load");
@@ -320,7 +320,7 @@ fn flipping_a_boolean_poses_the_destination_clip() {
 /// state is entered — that is what the editor samples. The runtime sampled the
 /// player's single global playhead, and a one-shot finishing pins that
 /// playhead to its duration *and stops the player*, so coming back to a
-/// looping clip rendered its last frame forever (issue #111).
+/// looping clip rendered its last frame forever.
 #[test]
 fn returning_to_a_looping_clip_starts_it_again() {
     let mut player = KinetoPlayer::load(build_round_trip_doc()).expect("load");

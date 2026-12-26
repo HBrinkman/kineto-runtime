@@ -49,8 +49,11 @@ already in the Playwright cache.
 mirror the native C ABI (`kineto_play`, `kineto_select_animation`,
 `kineto_state_machines`, `kineto_machine_inputs`, …); `machineInputs` gives
 `kind` as `"bool" | "trigger" | "number"` instead of 0/1/2, and
-`selectAnimation` throws on an unknown id where the C ABI returns
-`InvalidArgument`.
+a call throws where the C ABI returns a status.
+
+Errors: the constructor and every call throw a `KinetoError`, an `Error` with a
+`status`: `invalidArgument`, `loadFailed`, `advanceFailed`, `renderFailed` or
+`internalError`. After an `internalError` that player is finished; others go on.
 
 Pointer input: `attachPointerEvents(player, canvas)` from `src/index.js`
 forwards down/up as `pointerEvent`, moves and hover as `pointerMoved` (Pointer
@@ -67,5 +70,5 @@ Nothing the native C ABI offers a host is missing. What still differs from
 the device renderer is drawing detail: blur and shadow radii use the mean
 scale under skew or non-uniform scale, a text gradient spans the glyph bounds
 (vello resolves it against an empty rect), and repeat/reflect gradients pad
-past 256 periods. `setBlurFallback(true)` forces the sampled-gaussian blur
-Safari gets (no `CanvasRenderingContext2D.filter`); it is a test hook.
+past 256 periods. Safari has no
+`CanvasRenderingContext2D.filter` and gets a sampled-gaussian blur.

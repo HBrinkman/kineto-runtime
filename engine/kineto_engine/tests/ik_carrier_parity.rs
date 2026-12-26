@@ -1,5 +1,5 @@
-//! Follows Rig and World IK targets pose where the editor puts them
-//! (issue #336). The table is written by the editor's own frame evaluation in
+//! Follows Rig and World IK targets pose where the editor puts them.
+//! The table is written by the editor's own frame evaluation in
 //! `test/tool/ik_carrier_parity_fixture_test.dart`.
 
 use kineto_engine::player::{EvaluatedFrame, KinetoPlayer};

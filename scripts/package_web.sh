@@ -47,8 +47,6 @@ if (verified?.[1] !== wasmDigest) {
 }
 
 const declaration = readFileSync(join(root, web, typesFile), "utf8");
-// NodeNext resolves .js specifiers to the adjacent .d.ts in an ESM package.
-const esmDeclaration = declaration.replaceAll('"../pkg/kineto_engine"', '"../pkg/kineto_engine.js"');
 const runtimeFiles = [
   entryFile,
   "pkg/kineto_engine.js",
@@ -70,6 +68,13 @@ const staged = {
   version,
   description: "Kineto document playback runtime for browsers",
   license: "MIT",
+  repository: {
+    type: "git",
+    url: "git+https://github.com/HBrinkman/kineto-runtime.git",
+    directory: web,
+  },
+  homepage: "https://github.com/HBrinkman/kineto-runtime#readme",
+  bugs: "https://github.com/HBrinkman/kineto-runtime/issues",
   type: "module",
   main,
   types,
@@ -87,7 +92,7 @@ for (const [prefix, files] of [[web, runtimeFiles], ["", notices]]) {
   }
 }
 contents.set(wasm, wasmBytes);
-contents.set(typesFile, esmDeclaration);
+contents.set(typesFile, declaration);
 contents.set("package.json", JSON.stringify(staged, null, 2) + "\n");
 contents.set("README.md", `# @kineto/runtime
 

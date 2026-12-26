@@ -1,4 +1,4 @@
-//! Issue #111: a state machine names sounds, and the runtime reports them.
+//! A state machine names sounds, and the runtime reports them.
 //!
 //! The engine never plays anything — a `.kvk` carries no audio bytes, so
 //! "firing a sound" means telling the host which sound fired, in order, once.
@@ -285,7 +285,7 @@ fn the_host_can_read_what_each_sound_is() {
     assert_eq!(events[1].2, None);
 }
 
-// ── The C ABI a Swift or Android host actually calls (issue #111) ────────────
+// ── The C ABI a Swift or Android host actually calls ────────────
 
 #[test]
 fn the_c_abi_hands_the_host_the_firings_and_the_catalogue() {
@@ -337,7 +337,7 @@ fn the_c_abi_hands_the_host_the_firings_and_the_catalogue() {
     unsafe { kineto_destroy(player) };
 }
 
-// ── Introspection a reference app needs to show a document (issue #111) ──────
+// ── Introspection a reference app needs to show a document ──────
 
 #[test]
 fn the_host_can_enumerate_machines_inputs_and_clips() {
@@ -389,7 +389,7 @@ fn the_c_abi_exposes_the_same_introspection() {
     unsafe { kineto_destroy(player) };
 }
 
-// ── The bridge the reference app actually crosses (issue #111 device QA) ─────
+// ── The bridge the reference app actually crosses ─────
 //
 // Every test above builds its buffer with the Rust FlatBuffers builders, and
 // the Dart side tests its own round trip. Neither covers *Dart wrote it, Rust
@@ -446,7 +446,7 @@ fn a_tap_on_the_exported_document_reports_its_sound() {
     assert_eq!(player.take_fired_audio_events(), vec!["event-click"]);
 }
 
-// ── Timeline audio: the soundtrack a clip carries (issue #111) ───────────────
+// ── Timeline audio: the soundtrack a clip carries ───────────────
 
 #[test]
 fn the_timeline_audio_of_an_exported_clip_reaches_the_runtime() {

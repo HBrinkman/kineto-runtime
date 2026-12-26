@@ -65,7 +65,7 @@ fn builds_render_scene_from_evaluated_shape_state() {
         4.0,
         1e-9,
     );
-    // Issue #158: a trim track reaches the stroke the way a width track does.
+    // A trim track reaches the stroke the way a width track does.
     assert_close(
         button.stroke.as_ref().expect("stroke should render").trim_end,
         0.4,
@@ -1015,7 +1015,7 @@ fn masks_of(command: &RenderCommand) -> Vec<(&str, usize)> {
         .collect()
 }
 
-/// GroupNode.maskChildId had no schema field until issue #111, so masked
+/// GroupNode.maskChildId had no schema field at first, so masked
 /// artwork exported and drew unmasked.
 #[test]
 fn clips_a_groups_children_to_its_mask() {
@@ -1246,7 +1246,7 @@ fn carries_the_authored_stroke_attributes() {
     assert_eq!(stroke.dash_array, vec![4.0, 2.0]);
     assert_close(stroke.dash_offset, 1.0, 1e-6);
     assert_eq!(stroke.align, RenderStrokeAlign::Outside);
-    // Issue #158: the trim used to stop at the exporter; nothing drew it.
+    // The trim used to stop at the exporter; nothing drew it.
     assert_close(stroke.trim_start, 0.1, 1e-6);
     assert_close(stroke.trim_end, 0.6, 1e-6);
     assert_close(stroke.trim_offset, 0.25, 1e-6);
@@ -1609,7 +1609,7 @@ fn draws_in_the_authored_z_order_not_document_order() {
     );
 }
 
-/// Every pre-#111 file says 0 for every node, so the sort must leave document
+/// Every older file says 0 for every node, so the sort must leave document
 /// order exactly as it found it.
 #[test]
 fn a_document_with_no_authored_order_keeps_document_order() {

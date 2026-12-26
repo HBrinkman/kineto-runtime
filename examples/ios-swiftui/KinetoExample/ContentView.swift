@@ -98,6 +98,7 @@ struct GalleryScene: Identifiable {
     let machines: [KinetoPlayer.MachineInfo]
     let inputs: [SceneInput]
     let audio: KinetoAudioDirector
+    let timelineAudio: KinetoTimelineAudio
 }
 
 @MainActor
@@ -127,6 +128,7 @@ final class GalleryModel: ObservableObject {
     func open(_ document: GalleryDocument) {
         current = document
         scene?.audio.stopAll()
+        scene?.timelineAudio.stopAll()
         scene = nil
         states = [:]
         log = []
@@ -134,13 +136,15 @@ final class GalleryModel: ObservableObject {
         attempt {
             let player = try KinetoPlayer(contentsOf: Self.resource("gallery/\(document.file)"))
             let machines = player.stateMachines()
+            let audio = sounds(for: player)
             scene = GalleryScene(
                 player: player,
                 machines: machines,
                 inputs: machines.flatMap { machine in
                     player.inputs(in: machine.id).map { SceneInput(machineID: machine.id, info: $0) }
                 },
-                audio: sounds(for: player)
+                audio: audio,
+                timelineAudio: KinetoTimelineAudio(library: audio.library)
             )
         }
     }
@@ -175,8 +179,8 @@ final class GalleryModel: ObservableObject {
     /// A `.kvk` names its sounds and carries none: match them to the app's files.
     private func sounds(for player: KinetoPlayer) -> KinetoAudioDirector {
         var library = KinetoAudioLibrary()
-        for event in player.audioEvents() {
-            guard let file = event.sourceName else { continue }
+        let files = player.audioEvents().compactMap(\.sourceName) + player.audioAssets().map(\.fileName)
+        for file in Set(files) {
             let url = Self.resource("sounds/\(file)")
             if FileManager.default.fileExists(atPath: url.path) {
                 library.bind(sourceName: file, to: url)
@@ -249,6 +253,8 @@ private struct KinetoPlayerView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> KinetoPlayerViewController {
         let controller = KinetoPlayerViewController(player: scene.player)
         controller.audio = scene.audio
+        controller.timelineAudio = scene.timelineAudio
+        controller.onError = { [weak model] error in model?.addLog("error: \(error)") }
         controller.onPointerEvent = { [weak model] event, fired in
             guard fired > 0 else { return }
             model?.addLog("\(event): \(fired) listener(s)")

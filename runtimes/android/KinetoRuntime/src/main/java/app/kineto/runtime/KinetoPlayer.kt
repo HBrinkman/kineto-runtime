@@ -10,6 +10,11 @@ import java.io.Closeable
  * this object's lock, so a host calling [setTrigger] off the main thread cannot
  * race the frame a [KinetoPlayerView] is rendering, and [close] cannot free the
  * handle underneath one.
+ *
+ * A new player is already playing its first clip. Two things move it, and only one
+ * of them is [play]: time passes in [advance], which a [KinetoPlayerView] calls every
+ * frame, and [play] and [pause] are the switch of the timeline alone. State machines
+ * go on while it is paused.
  */
 class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeable {
     @get:Synchronized
@@ -26,6 +31,13 @@ class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeab
         checkStatus(KinetoRuntimeJni.nativeSetBool(openHandle(), stateMachineId, inputName, value))
     }
 
+    /**
+     * Sets a number input, in the units its author chose.
+     *
+     * The value is kept as given. A blend state compares it with its own thresholds,
+     * which can lie anywhere; a property bound to the input reads it as `0..1` and
+     * clamps it to that.
+     */
     @Synchronized
     fun setNumber(stateMachineId: String, inputName: String, value: Double) {
         checkStatus(KinetoRuntimeJni.nativeSetNumber(openHandle(), stateMachineId, inputName, value))
@@ -33,26 +45,22 @@ class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeab
 
     /**
      * A pointer event at a document point; whatever listens there drives its
-     * input (issue #74). Returns how many listeners fired.
+     * input. Returns how many listeners fired.
      */
     @Synchronized
     fun pointerEvent(event: PointerEvent, x: Double, y: Double): Int {
-        val result = KinetoRuntimeJni.nativePointerEvent(openHandle(), event.ordinal, x, y)
-        // Negative is a failed status, so a fired count and a status share the
-        // one return value without a second JNI call.
-        if (result < 0) checkStatus(-result)
-        return result
+        return checkCount(KinetoRuntimeJni.nativePointerEvent(openHandle(), event.ordinal, x, y))
     }
 
     /**
      * A drag, or a mouse/stylus hovering: drives what follows the pointer and fires
      * Pointer Enter/Exit listeners as it crosses a subject's edge. Send
      * [PointerEvent.EXIT] when a touch lifts or the pointer leaves the view.
+     * Returns how many listeners fired.
      */
     @Synchronized
-    fun pointerMoved(x: Double, y: Double) {
-        checkStatus(KinetoRuntimeJni.nativePointerMoved(openHandle(), x, y))
-    }
+    fun pointerMoved(x: Double, y: Double): Int =
+        checkCount(KinetoRuntimeJni.nativePointerMoved(openHandle(), x, y))
 
     /**
      * A point on a surface of [surfaceWidth] by [surfaceHeight] pixels, in document
@@ -92,6 +100,10 @@ class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeab
     fun activeTransition(stateMachineId: String): String? =
         KinetoRuntimeJni.nativeActiveTransition(openHandle(), stateMachineId)
 
+    /**
+     * How far the running transition is, `0..1`, and 0 without one. Throws for a state
+     * machine the document does not have.
+     */
     @Synchronized
     fun transitionProgress(stateMachineId: String): Double {
         val status = IntArray(1)
@@ -115,13 +127,18 @@ class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeab
         return if (status == STATUS_OK) out[0] else null
     }
 
-    /** Starts the active clip. The timeline, and its audio, only move while playing. */
+    /** Whether the timeline is playing. */
+    @get:Synchronized
+    val isPlaying: Boolean
+        get() = KinetoRuntimeJni.nativeIsPlaying(openHandle())
+
+    /** Starts or resumes the timeline. A new player is already playing. */
     @Synchronized
     fun play() {
         checkStatus(KinetoRuntimeJni.nativePlay(openHandle()))
     }
 
-    /** Pauses playback, leaving the playhead where it is. */
+    /** Pauses the timeline where it is. State machines go on. */
     @Synchronized
     fun pause() {
         checkStatus(KinetoRuntimeJni.nativePause(openHandle()))
@@ -228,6 +245,12 @@ class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeab
         return nativeHandle
     }
 
+    /** A count and a failed status share one return value; a status is negative. */
+    private fun checkCount(result: Int): Int {
+        if (result < 0) checkStatus(-result)
+        return result
+    }
+
     private fun checkStatus(code: Int) {
         if (code == STATUS_OK) return
         val message = lastError().ifBlank { "Kineto runtime operation failed ($code)" }
@@ -276,7 +299,8 @@ class KinetoPlayer private constructor(private var nativeHandle: Long) : Closeab
             if (handle == 0L) {
                 val resolved = KinetoStatus.fromCode(status[0]).takeUnless { it == KinetoStatus.OK }
                     ?: KinetoStatus.LOAD_FAILED
-                throw KinetoRuntimeException(resolved, "Unable to load .kvk data")
+                val reason = KinetoRuntimeJni.nativeLoadLastError()
+                throw KinetoRuntimeException(resolved, "Unable to load .kvk data: $reason")
             }
             return KinetoPlayer(handle)
         }

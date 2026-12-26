@@ -63,7 +63,7 @@ function runFixture(fixture) {
         try {
           player.selectAnimation(step.animationId);
         } catch (thrown) {
-          error = String(thrown);
+          error = thrown.message;
         }
         if ((step.expectError ?? null) !== error) {
           throw new Error(
@@ -138,10 +138,10 @@ function runFixture(fixture) {
       }
       case "expectDocumentPoint": {
         const point = player.documentPoint(
-          step.x,
-          step.y,
           step.surfaceWidth,
           step.surfaceHeight,
+          step.x,
+          step.y,
         );
         if (
           point.length !== 2 ||

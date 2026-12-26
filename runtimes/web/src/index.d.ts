@@ -3,12 +3,27 @@ export interface KinetoRuntimeDiagnostics {
   renderer: string;
 }
 
-export { initSync, KinetoWasmPlayer } from "../pkg/kineto_engine";
-export { default as initKinetoRuntime } from "../pkg/kineto_engine";
+export { initSync, KinetoWasmPlayer } from "../pkg/kineto_engine.js";
+export { default as initKinetoRuntime } from "../pkg/kineto_engine.js";
+
+/** What every player call and the constructor throw when they fail. */
+export interface KinetoError extends Error {
+  name: "KinetoError";
+  /**
+   * The kind of failure. After `internalError` the player is finished: every
+   * later call throws the same, and `free()` still works.
+   */
+  status:
+    | "invalidArgument"
+    | "loadFailed"
+    | "advanceFailed"
+    | "renderFailed"
+    | "internalError";
+}
 
 export function loadKinetoRuntime(input?: unknown): Promise<{
   module: unknown;
-  KinetoWasmPlayer: typeof import("../pkg/kineto_engine").KinetoWasmPlayer;
+  KinetoWasmPlayer: typeof import("../pkg/kineto_engine.js").KinetoWasmPlayer;
 }>;
 
 export function diagnostics(): KinetoRuntimeDiagnostics;
@@ -29,7 +44,7 @@ export interface AttachPointerOptions {
  * cancel → up, then exit, so nothing stays pressed. Returns a function that detaches the listeners.
  */
 export function attachPointerEvents(
-  player: import("../pkg/kineto_engine").KinetoWasmPlayer,
+  player: import("../pkg/kineto_engine.js").KinetoWasmPlayer,
   canvas: HTMLCanvasElement,
   options?: AttachPointerOptions,
 ): () => void;
@@ -57,6 +72,14 @@ export interface KinetoAnimationInfo {
   id: string;
   name: string;
   duration: number;
+}
+
+/** `KinetoWasmPlayer.audioEvents()` entries: the sounds a machine can fire. */
+export interface KinetoAudioEventInfo {
+  id: string;
+  name: string;
+  /** The file the sound was authored against, when its author recorded one. */
+  sourceName: string | null;
 }
 
 /** `KinetoWasmPlayer.audioAssets()` entries. */

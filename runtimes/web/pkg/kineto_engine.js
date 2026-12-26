@@ -12,6 +12,15 @@ export class KinetoWasmPlayer {
         wasm.__wbg_kinetowasmplayer_free(ptr, 0);
     }
     /**
+     * Test hook, not part of the API: blur with the sampled gaussian (what a
+     * browser without `CanvasRenderingContext2D.filter` gets) even where
+     * `filter` exists.
+     * @param {boolean} enabled
+     */
+    __setBlurFallback(enabled) {
+        wasm.kinetowasmplayer___setBlurFallback(this.__wbg_ptr, enabled);
+    }
+    /**
      * The timeline audio that should be sounding now, as
      * `{ trackId, assetId, fileName, sourcePosition, volume }` objects —
      * the selected clip's and every clip an active state plays. Poll it
@@ -101,8 +110,8 @@ export class KinetoWasmPlayer {
         return takeFromExternrefTable0(ret[0]);
     }
     /**
-     * The artboard background as straight RGBA bytes `[r, g, b, a]`
-     * (issue #233); `[0, 0, 0, 0]` is transparent.
+     * The artboard background as straight RGBA bytes `[r, g, b, a]`;
+     * `[0, 0, 0, 0]` is transparent.
      * @returns {Uint8Array}
      */
     backgroundColor() {
@@ -118,14 +127,14 @@ export class KinetoWasmPlayer {
      * Maps a point on a canvas of `surface_width` × `surface_height` pixels
      * (what `renderToCanvas` drew into) to document space, for
      * `pointerEvent`. Returns `[x, y]`.
-     * @param {number} x
-     * @param {number} y
      * @param {number} surface_width
      * @param {number} surface_height
+     * @param {number} x
+     * @param {number} y
      * @returns {Float64Array}
      */
-    documentPoint(x, y, surface_width, surface_height) {
-        const ret = wasm.kinetowasmplayer_documentPoint(this.__wbg_ptr, x, y, surface_width, surface_height);
+    documentPoint(surface_width, surface_height, x, y) {
+        const ret = wasm.kinetowasmplayer_documentPoint(this.__wbg_ptr, surface_width, surface_height, x, y);
         if (ret[3]) {
             throw takeFromExternrefTable0(ret[2]);
         }
@@ -240,7 +249,7 @@ export class KinetoWasmPlayer {
     }
     /**
      * Deliver a pointer event at a document point; returns how many
-     * listeners fired (issue #74).
+     * listeners fired.
      * @param {string} event
      * @param {number} x
      * @param {number} y
@@ -312,14 +321,6 @@ export class KinetoWasmPlayer {
         }
     }
     /**
-     * Test hook: blur with the sampled gaussian (what a browser without
-     * `CanvasRenderingContext2D.filter` gets) even where `filter` exists.
-     * @param {boolean} enabled
-     */
-    setBlurFallback(enabled) {
-        wasm.kinetowasmplayer_setBlurFallback(this.__wbg_ptr, enabled);
-    }
-    /**
      * @param {string} state_machine_id
      * @param {string} input_name
      * @param {boolean} value
@@ -376,8 +377,7 @@ export class KinetoWasmPlayer {
         return takeFromExternrefTable0(ret[0]);
     }
     /**
-     * Take the sounds fired since the last call, as an array of event ids
-     * (issue #111).
+     * Take the sounds fired since the last call, as an array of event ids.
      *
      * A `.kvk` carries no audio bytes: the runtime says *which* sound fired
      * and the page plays whatever it ships for that event. Draining, so a
@@ -390,6 +390,8 @@ export class KinetoWasmPlayer {
         return ret;
     }
     /**
+     * Progress of the running transition in `0..1`, and 0 without one. Throws for
+     * a machine the document does not have.
      * @param {string} state_machine_id
      * @returns {number}
      */
@@ -397,7 +399,10 @@ export class KinetoWasmPlayer {
         const ptr0 = passStringToWasm0(state_machine_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.kinetowasmplayer_transitionProgress(this.__wbg_ptr, ptr0, len0);
-        return ret;
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0];
     }
 }
 if (Symbol.dispose) KinetoWasmPlayer.prototype[Symbol.dispose] = KinetoWasmPlayer.prototype.free;
@@ -513,6 +518,10 @@ function __wbg_get_imports() {
         __wbg_moveTo_2e46162f2f725c65: function(arg0, arg1, arg2) {
             arg0.moveTo(arg1, arg2);
         },
+        __wbg_new_50bb5ebeecef71a8: function(arg0, arg1) {
+            const ret = new Error(getStringFromWasm0(arg0, arg1));
+            return ret;
+        },
         __wbg_new_636c1ab4af83bb29: function() { return handleError(function () {
             const ret = new Path2D();
             return ret;
@@ -591,6 +600,9 @@ function __wbg_get_imports() {
         },
         __wbg_set_miterLimit_bd186087df6204cc: function(arg0, arg1) {
             arg0.miterLimit = arg1;
+        },
+        __wbg_set_name_3c3fc49c8f747e56: function(arg0, arg1, arg2) {
+            arg0.name = getStringFromWasm0(arg1, arg2);
         },
         __wbg_set_shadowBlur_9a876dbc0f0e0e7d: function(arg0, arg1) {
             arg0.shadowBlur = arg1;

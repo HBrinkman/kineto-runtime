@@ -1,4 +1,4 @@
-//! Blend trees (issue #111).
+//! Blend trees.
 //!
 //! A blend state used to export as an animation state with an empty clip id,
 //! so it posed nothing at all on device while the editor blended. This mirrors

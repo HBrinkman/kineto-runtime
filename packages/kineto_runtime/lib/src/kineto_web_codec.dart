@@ -1,5 +1,5 @@
-// Pure-Dart half of the Flutter web runtime: which wasm export answers which
-// player method, how its answers decode, and how big the canvas is. Kept free of
+// Pure-Dart half of the Flutter web runtime: how the engine's answers decode, and
+// how big the canvas is. Kept free of
 // `dart:js_interop` so host tests pin every rule without a browser.
 
 import 'dart:math' as math;
@@ -7,52 +7,8 @@ import 'dart:ui' show Offset, Size;
 
 import 'package:flutter/rendering.dart' show BoxConstraints;
 
-import 'kineto_player_base.dart';
-
-/// The `KinetoWasmPlayer` method names that can answer each player capability,
-/// in preference order.
-///
-/// The web pkg is rebuilt separately from this package, so a capability is
-/// feature-detected by name rather than assumed: an older pkg simply lacks the
-/// export and the player says so. Names follow `engine/kineto_engine/src/wasm.rs`
-/// (camelCase of the C ABI in `src/ffi/c.rs`).
-const Map<String, List<String>> kinetoWasmMethods = {
-  'pointerMoved': ['pointerMoved'],
-  'activeAudioClips': ['activeAudioClips'],
-  'audioEvents': ['audioEvents'],
-  'takeFiredAudioEvents': ['takeFiredAudioEvents'],
-  'documentPoint': ['documentPoint'],
-  'backgroundColor': ['backgroundColor'],
-  'overrideScalar': ['overrideScalar'],
-  'play': ['play'],
-  'pause': ['pause'],
-  'selectAnimation': ['selectAnimation'],
-  'stateMachines': ['stateMachines'],
-  'inputs': ['machineInputs', 'inputs'],
-  'clips': ['animations', 'clips'],
-  'audioAssets': ['audioAssets'],
-  'renderToCanvasElement': ['renderToCanvasElement'],
-};
-
-/// The first export in [kinetoWasmMethods] for [capability] that [has] reports,
-/// or null when the loaded wasm offers none.
-String? resolveKinetoWasmMethod(
-  String capability,
-  bool Function(String name) has,
-) {
-  for (final name in kinetoWasmMethods[capability] ?? const <String>[]) {
-    if (has(name)) return name;
-  }
-  return null;
-}
-
-/// What a capability the loaded wasm does not export throws.
-UnsupportedError kinetoWebUnsupported(String capability) => UnsupportedError(
-      'KinetoPlayer.$capability is not available on Flutter web: the packaged '
-      'wasm (packages/kineto_runtime/web/pkg) exports none of '
-      '${(kinetoWasmMethods[capability] ?? [capability]).join(', ')}. '
-      'Rebuild the pkg from engine/kineto_engine to get it.',
-    );
+import 'kineto_player.dart';
+import 'kineto_records.dart';
 
 // The wasm answers either with arrays of plain objects (what `wasm.rs` builds
 // with `Reflect::set`) or, for exports that mirror the C ABI one to one, with

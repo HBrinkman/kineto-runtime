@@ -11,7 +11,8 @@ use super::c::{
     kineto_audio_events, kineto_background_color, kineto_destroy, kineto_document_point, kineto_get_active_state,
     kineto_get_active_transition, kineto_get_transition_progress, kineto_gpu_prepare,
     kineto_hit_test_document_point,
-    kineto_last_error_message, kineto_load, kineto_machine_inputs, kineto_override_scalar,
+    kineto_is_playing, kineto_last_error_message, kineto_load, kineto_load_last_error_message,
+    kineto_machine_inputs, kineto_override_scalar,
     kineto_pause, kineto_play, kineto_pointer_event, kineto_pointer_moved, kineto_render,
     kineto_retain,
     kineto_select_animation, kineto_set_bool, kineto_set_number, kineto_set_trigger,
@@ -39,6 +40,24 @@ pub extern "system" fn Java_app_kineto_runtime_KinetoRuntimeJni_nativeLoad(
     } else {
         0
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_kineto_runtime_KinetoRuntimeJni_nativeLoadLastError(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let message = unsafe { std::ffi::CStr::from_ptr(kineto_load_last_error_message()) };
+    new_jstring(&mut env, message.to_string_lossy().into_owned())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_kineto_runtime_KinetoRuntimeJni_nativeIsPlaying(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jboolean {
+    unsafe { kineto_is_playing(handle_from_jlong(handle)) as jboolean }
 }
 
 #[no_mangle]
@@ -128,13 +147,7 @@ pub extern "system" fn Java_app_kineto_runtime_KinetoRuntimeJni_nativePointerEve
     };
     let mut fired = 0u32;
     let status = unsafe { kineto_pointer_event(handle_from_jlong(handle), event, x, y, &mut fired) };
-    // Negative is a failed status; the host reads a count and a status from
-    // one return value.
-    if status == KinetoStatus::Ok {
-        fired as jint
-    } else {
-        -(status as jint)
-    }
+    count_or_status(status, fired)
 }
 
 #[no_mangle]
@@ -368,7 +381,9 @@ pub extern "system" fn Java_app_kineto_runtime_KinetoRuntimeJni_nativePointerMov
     x: jdouble,
     y: jdouble,
 ) -> jint {
-    unsafe { kineto_pointer_moved(handle_from_jlong(handle), x, y) as jint }
+    let mut fired = 0u32;
+    let status = unsafe { kineto_pointer_moved(handle_from_jlong(handle), x, y, &mut fired) };
+    count_or_status(status, fired)
 }
 
 #[no_mangle]
@@ -567,13 +582,25 @@ fn records_to_jstring(env: &mut JNIEnv, records: *const c_char) -> jstring {
     new_jstring(env, records)
 }
 
+/// Negative is a failed status: the host reads a count and a status from one
+/// return value.
+fn count_or_status(status: KinetoStatus, count: u32) -> jint {
+    if status == KinetoStatus::Ok {
+        count as jint
+    } else {
+        -(status as jint)
+    }
+}
+
 fn handle_from_jlong(handle: jlong) -> *mut KinetoPlayerHandle {
     handle as *mut KinetoPlayerHandle
 }
 
 fn c_string(env: &mut JNIEnv, value: JString) -> Result<CString, ()> {
     let value = env.get_string(&value).map_err(|_| ())?;
-    CString::new(value.to_string_lossy().into_owned()).map_err(|_| ())
+    // Not `to_string_lossy`: Java's bytes are not quite UTF-8, and that would lose
+    // every character outside the basic plane, an emoji in an input name for one.
+    CString::new(String::from(value)).map_err(|_| ())
 }
 
 fn with_c_strings(

@@ -1,4 +1,4 @@
-//! Cross-runtime artboard background parity (issue #233, ADR-0011).
+//! Cross-runtime artboard background parity (ADR-0011).
 //!
 //! The editor exports four documents — a half-transparent colour, an opaque
 //! one, a colour with "Include background" off, and a legacy artboard with
@@ -69,7 +69,7 @@ fn the_runtime_clears_to_the_background_the_editor_exported() {
 fn a_legacy_file_without_the_field_is_transparent() {
     // `background_legacy` has no background written: the vtable slot is 0.
     // (The regenerated builder's vtable is one slot longer than before, so
-    // the bytes are not identical to a pre-#233 export — they read the same.)
+    // the bytes are not identical to an older export — they read the same.)
     let bytes = fixture("background_legacy");
     let document = format::load(bytes).expect("document should parse");
     assert!(document.background().is_none());

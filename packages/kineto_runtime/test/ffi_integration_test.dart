@@ -8,7 +8,19 @@ void main() {
   test('should throw load error when bytes are not a kvk document', () {
     expect(
       () => KinetoPlayer.loadBytes(Uint8List.fromList([0, 1, 2])),
-      throwsA(isA<KinetoRuntimeException>()),
+      throwsA(
+        isA<KinetoRuntimeException>()
+            .having((e) => e.status, 'status', KinetoStatus.loadFailed)
+            .having((e) => e.message, 'message', contains(': ')),
+      ),
+    );
+    expect(
+      () => KinetoPlayer.loadBytes(Uint8List(0)),
+      throwsA(
+        isA<KinetoRuntimeException>()
+            .having((e) => e.status, 'status', KinetoStatus.loadFailed)
+            .having((e) => e.message, 'message', contains('empty')),
+      ),
     );
   });
 
@@ -21,7 +33,7 @@ void main() {
     addTearDown(player.dispose);
 
     player.advance(0.016);
-    expect(player.nativeHandleAddress, isNonZero);
+    expect(player.isPlaying, isTrue);
   });
 
   test('should load sample kvk through async bytes API', () async {
@@ -32,7 +44,7 @@ void main() {
     addTearDown(player.dispose);
 
     player.advance(0.016);
-    expect(player.nativeHandleAddress, isNonZero);
+    expect(player.isPlaying, isTrue);
   });
 
   test('should expose diagnostics for a loaded player', () {
@@ -47,7 +59,6 @@ void main() {
 
     expect(diagnostics.assetName, 'example/assets/sample.kvk');
     expect(diagnostics.isDisposed, isFalse);
-    expect(diagnostics.nativeHandleAddress, isNonZero);
     expect(diagnostics.platform, isNotEmpty);
     expect(diagnostics.renderer, isNotEmpty);
   });

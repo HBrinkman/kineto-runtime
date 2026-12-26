@@ -180,7 +180,7 @@ function html(entryURL, customWasm) {
       const pixel = (x, y) => Array.from(context.getImageData(x, y, 1, 1).data);
       canvas.addEventListener("pointerdown", (event) => {
         try {
-          const [x, y] = player.documentPoint(event.offsetX, event.offsetY, canvas.width, canvas.height);
+          const [x, y] = player.documentPoint(canvas.width, canvas.height, event.offsetX, event.offsetY);
           const fired = player.pointerEvent("down", x, y);
           const events = player.takeFiredAudioEvents();
           globalThis.interaction = { fired, events, drained: player.takeFiredAudioEvents() };

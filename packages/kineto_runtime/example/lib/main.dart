@@ -163,10 +163,6 @@ class _DiagnosticsPanel extends StatelessWidget {
               Text('Asset: ${diagnostics?.assetName ?? 'loading'}'),
               Text('Platform: ${diagnostics?.platform ?? 'detecting'}'),
               Text('Renderer: ${diagnostics?.renderer ?? 'loading runtime'}'),
-              Text(
-                'Native handle: '
-                '${_hexAddress(diagnostics?.nativeHandleAddress)}',
-              ),
               if (loadError != null) Text('Error: $loadError'),
             ],
           ),
@@ -175,9 +171,3 @@ class _DiagnosticsPanel extends StatelessWidget {
     );
   }
 }
-
-/// Android tags heap pointers in their top byte, so an address can read as a
-/// negative Dart int. BigInt, because `int.toUnsigned(64)` leaves it unchanged.
-String _hexAddress(int? address) => address == null
-    ? '-'
-    : BigInt.from(address).toUnsigned(64).toRadixString(16);

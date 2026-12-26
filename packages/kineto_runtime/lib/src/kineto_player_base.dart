@@ -1,9 +1,12 @@
-/// Pointer events a host can deliver to the runtime (issue #74).
+import 'kineto_player.dart';
+
+/// Pointer events a host can deliver to the runtime.
 ///
 /// Order matches the C enum: a listener in the document decides what a touch
 /// at a point means, so the host names a place and an event, never an input.
 enum KinetoPointerEvent { down, up, enter, exit }
 
+/// What kind of failure a [KinetoRuntimeException] is. The same on every platform.
 enum KinetoStatus {
   ok(0),
   nullPointer(1),
@@ -25,16 +28,20 @@ enum KinetoStatus {
   }
 }
 
+/// What every [KinetoPlayer] call throws when it fails, on every platform.
 final class KinetoRuntimeException implements Exception {
   const KinetoRuntimeException(this.status, this.message);
 
   final KinetoStatus status;
+
+  /// The engine's own words: for a log, not for the person using the app.
   final String message;
 
   @override
   String toString() => 'KinetoRuntimeException(${status.name}): $message';
 }
 
+/// The artwork a hit test found.
 final class RuntimeTapTarget {
   const RuntimeTapTarget({required this.nodeId});
 
@@ -128,13 +135,13 @@ final class KinetoAudioEvent {
   final String? sourceName;
 }
 
+/// A summary of a player for a bug report. See [KinetoPlayer.diagnostics].
 final class KinetoRuntimeDiagnostics {
   const KinetoRuntimeDiagnostics({
     required this.platform,
     required this.renderer,
     required this.isDisposed,
     this.assetName,
-    this.nativeHandleAddress,
     this.lastError,
   });
 
@@ -142,22 +149,5 @@ final class KinetoRuntimeDiagnostics {
   final String renderer;
   final bool isDisposed;
   final String? assetName;
-  final int? nativeHandleAddress;
   final String? lastError;
-}
-
-/// Splits the runtime's newline/tab record format, dropping any row without the
-/// expected field count: a malformed row is a bug to notice elsewhere, not
-/// something to half-render.
-List<List<String>> parseKinetoRecords(String joined, int fields) => [
-      for (final line in joined.split('\n'))
-        if (line.isNotEmpty)
-          if (_splitFields(line, fields) case final parts?) parts,
-    ];
-
-List<String>? _splitFields(String line, int fields) {
-  final parts = line.split('\t');
-  if (parts.length < fields) return null;
-  // The last field keeps any further tabs, matching the Swift and Kotlin parsers.
-  return [...parts.take(fields - 1), parts.skip(fields - 1).join('\t')];
 }

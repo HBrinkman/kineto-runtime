@@ -31,8 +31,7 @@ pub struct KinetoPlayerHandle {
     last_frame: Option<EvaluatedFrame>,
     last_error: CString,
     /// Newline-joined ids of the sounds fired since the host last collected
-    /// them, owned here so the returned pointer outlives the call
-    /// (issue #111).
+    /// them, owned here so the returned pointer outlives the call.
     fired_audio: CString,
     /// Newline-joined `id\tname\tsource_name` records for the document's
     /// sounds, built on demand for the same reason.
@@ -53,6 +52,7 @@ static NULL_PLAYER_ERROR: OnceLock<CString> = OnceLock::new();
 
 thread_local! {
     static SURFACE_LAST_ERROR: RefCell<CString> = RefCell::new(make_empty_c_string());
+    static LOAD_LAST_ERROR: RefCell<CString> = RefCell::new(make_empty_c_string());
 }
 
 impl KinetoPlayerHandle {
@@ -175,8 +175,11 @@ fn player_text(
 /// A call that hits an internal error returns a failure status, and every later
 /// call on that player does too; `kineto_last_error_message` says what happened.
 ///
-/// Returns null on failure. When `out_status` is non-null, it receives a
-/// `KinetoStatus` value.
+/// The player starts out playing its first clip; `kineto_pause` stops the
+/// timeline. Nothing moves until `kineto_advance`.
+///
+/// Returns null on failure, and `kineto_load_last_error_message` says why. When
+/// `out_status` is non-null, it receives a `KinetoStatus` value.
 ///
 /// # Safety
 ///
@@ -187,22 +190,37 @@ pub unsafe extern "C" fn kineto_load(
     len: usize,
     out_status: *mut KinetoStatus,
 ) -> *mut KinetoPlayerHandle {
-    if bytes.is_null() || len == 0 {
-        set_status(out_status, KinetoStatus::NullPointer);
-        return ptr::null_mut();
+    let fail = |status, message: String| {
+        LOAD_LAST_ERROR.with(|current| *current.borrow_mut() = make_c_string(message));
+        set_status(out_status, status);
+        ptr::null_mut()
+    };
+    if len == 0 {
+        return fail(KinetoStatus::LoadFailed, "the document is empty".to_owned());
+    }
+    if bytes.is_null() {
+        return fail(KinetoStatus::NullPointer, "no document was given".to_owned());
     }
 
     let bytes = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
     match guard(|| KinetoPlayer::load(bytes).and_then(KinetoPlayerHandle::new)) {
         Ok(Ok(handle)) => {
+            LOAD_LAST_ERROR.with(|current| *current.borrow_mut() = make_empty_c_string());
             set_status(out_status, KinetoStatus::Ok);
             Box::into_raw(Box::new(handle))
         }
-        Ok(Err(_)) | Err(_) => {
-            set_status(out_status, KinetoStatus::LoadFailed);
-            ptr::null_mut()
-        }
+        Ok(Err(error)) => fail(KinetoStatus::LoadFailed, error.to_string()),
+        Err(panic) => fail(KinetoStatus::LoadFailed, panic),
     }
+}
+
+/// Why the last `kineto_load` on this thread failed. Empty when it did not.
+///
+/// Kept per thread, like `errno`: ask on the thread that loaded. The pointer is
+/// valid until the next `kineto_load` there.
+#[no_mangle]
+pub extern "C" fn kineto_load_last_error_message() -> *const c_char {
+    LOAD_LAST_ERROR.with(|message| message.borrow().as_ptr())
 }
 
 /// Advance the player by `dt` seconds and cache the evaluated frame.
@@ -634,7 +652,7 @@ pub enum KinetoPointerEvent {
 /// through `kineto_pointer_moved`.
 ///
 /// Whatever listens there drives its input — the host does not need to know
-/// which input, or that there is a state machine at all (issue #74).
+/// which input, or that there is a state machine at all.
 /// `fired_count`, when non-null, receives the number of listeners that fired.
 ///
 /// # Safety
@@ -679,7 +697,7 @@ pub unsafe extern "C" fn kineto_pointer_event(
 /// A move is continuous input, not a discrete event: it drives whatever reads
 /// the pointer continuously — following targets, extent-dragged bindings,
 /// pointer-sourced inputs. Without it a following target only updates on tap,
-/// so "look at my finger" means "look where I last tapped" (issue #111).
+/// so "look at my finger" means "look where I last tapped".
 ///
 /// It also moves the engine's hover set, so it is the one call that fires
 /// Pointer Enter and Exit listeners as the pointer crosses a subject's edge.
@@ -687,18 +705,25 @@ pub unsafe extern "C" fn kineto_pointer_event(
 /// button down, then `kineto_pointer_event(Exit)` when a touch lifts or the
 /// pointer leaves the view.
 ///
+/// `fired_count`, when non-null, receives how many Enter and Exit listeners fired.
+///
 /// # Safety
 ///
-/// `player` must be a handle from `kineto_load`.
+/// `player` must be a handle from `kineto_load`. `fired_count` must be null or a
+/// valid, writable pointer.
 #[no_mangle]
 pub unsafe extern "C" fn kineto_pointer_moved(
     player: *mut KinetoPlayerHandle,
     x: f64,
     y: f64,
+    fired_count: *mut u32,
 ) -> KinetoStatus {
     player_call(player, KinetoStatus::InvalidArgument, |handle| {
         match handle.player.pointer_moved(x, y) {
-            Ok(_) => {
+            Ok(fired) => {
+                if !fired_count.is_null() {
+                    unsafe { *fired_count = fired.len() as u32 };
+                }
                 handle.set_error("");
                 KinetoStatus::Ok
             }
@@ -756,7 +781,7 @@ pub unsafe extern "C" fn kineto_document_point(
 }
 
 /// Writes the artboard background the surface clears to as four straight
-/// (not premultiplied) RGBA bytes (issue #233). `0, 0, 0, 0` means
+/// (not premultiplied) RGBA bytes. `0, 0, 0, 0` means
 /// transparent: no background, or a fully clear one.
 ///
 /// # Safety
@@ -786,11 +811,11 @@ pub unsafe extern "C" fn kineto_background_color(
     })
 }
 
-/// Set a number state-machine input to a normalised `0..1` value.
+/// Set a number state-machine input, in the units its author chose.
 ///
-/// This is the pointer entry point: a host that tracks a mouse or finger
-/// normalises the coordinate against its own viewport and pushes it here, once
-/// per axis. Values outside `0..1` are clamped where they are read.
+/// The value is kept as given. A blend state compares it with its own thresholds,
+/// which can lie anywhere; a property bound to the input reads it as `0..1` and
+/// clamps it to that.
 ///
 /// # Safety
 ///
@@ -931,8 +956,8 @@ pub unsafe extern "C" fn kineto_get_active_transition(
 
 /// Return transition progress in `[0, 1]` for a state machine.
 ///
-/// Returns 0 when no transition is active. `out_status` receives
-/// `InvalidArgument` for invalid arguments or unknown state machines.
+/// Returns 0 when no transition is active, before the first `kineto_advance` for
+/// instance. `out_status` receives `InvalidArgument` for an unknown state machine.
 ///
 /// # Safety
 ///
@@ -940,39 +965,30 @@ pub unsafe extern "C" fn kineto_get_active_transition(
 /// must be a valid null-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn kineto_get_transition_progress(
-    player: *const KinetoPlayerHandle,
+    player: *mut KinetoPlayerHandle,
     state_machine_id: *const c_char,
     out_status: *mut KinetoStatus,
 ) -> f64 {
-    guard(|| {
-        let Some(handle) = (unsafe { player.as_ref() }) else {
-            set_status(out_status, KinetoStatus::NullPointer);
-            return 0.0;
-        };
+    let mut progress = 0.0;
+    let status = player_call(player, KinetoStatus::InvalidArgument, |handle| {
         let Ok(state_machine_id) = (unsafe { c_string_from_ptr(state_machine_id) }) else {
-            set_status(out_status, KinetoStatus::InvalidArgument);
-            return 0.0;
+            handle.set_error("invalid state machine identifier");
+            return KinetoStatus::InvalidArgument;
         };
-        if handle
-            .player
-            .active_state(&state_machine_id)
-            .or_else(|| handle.player.active_transition(&state_machine_id))
-            .is_none()
-        {
-            set_status(out_status, KinetoStatus::InvalidArgument);
-            return 0.0;
+        match handle.player.checked_transition_progress(&state_machine_id) {
+            Ok(value) => {
+                progress = value;
+                handle.set_error("");
+                KinetoStatus::Ok
+            }
+            Err(error) => {
+                handle.set_error(error);
+                KinetoStatus::InvalidArgument
+            }
         }
-        let progress = handle
-            .player
-            .transition_progress(&state_machine_id)
-            .unwrap_or(0.0);
-        set_status(out_status, KinetoStatus::Ok);
-        progress
-    })
-    .unwrap_or_else(|_| {
-        set_status(out_status, KinetoStatus::InvalidArgument);
-        0.0
-    })
+    });
+    set_status(out_status, status);
+    progress
 }
 
 /// Hit-test a document-space point and copy the topmost node id.
@@ -1027,7 +1043,7 @@ pub unsafe extern "C" fn kineto_last_error_message(
 /// Take the sounds fired since the last call, as newline-joined event ids.
 ///
 /// A `.kvk` carries no audio bytes: the runtime reports *which* sound fired
-/// and the host plays whatever it ships for that event (issue #111). Draining,
+/// and the host plays whatever it ships for that event. Draining,
 /// so a host that polls every frame is never handed the same firing twice, and
 /// never de-duplicated — the same sound twice is two firings.
 ///
@@ -1091,7 +1107,7 @@ pub unsafe extern "C" fn kineto_audio_events(
 /// The document's state machines, as newline-joined `id\tname` records.
 ///
 /// Introspection for a host that shows a document rather than driving a known
-/// one (issue #111). The pointer remains valid until the next call to this
+/// one. The pointer remains valid until the next call to this
 /// function for the same player, or until `kineto_destroy`.
 ///
 /// # Safety
@@ -1182,8 +1198,7 @@ pub unsafe extern "C" fn kineto_animations(
 }
 
 /// The timeline audio that should be sounding right now, as newline-joined
-/// `track_id\tasset_id\tfile_name\tsource_position\tvolume` records
-/// (issue #111).
+/// `track_id\tasset_id\tfile_name\tsource_position\tvolume` records.
 ///
 /// Poll it after each `kineto_advance`: a host starts a player for a track
 /// that appears, stops one that disappears, and seeks when the position drifts
@@ -1217,10 +1232,10 @@ pub unsafe extern "C" fn kineto_active_audio_clips(
     })
 }
 
-/// Start playback of the active animation clip (issue #111).
+/// Start or resume the active animation clip. A new player is already playing.
 ///
-/// Without this the timeline never advances, so a clip's audio has no playhead
-/// to follow — `kineto_advance` only moves time while the player is playing.
+/// This is the timeline's own switch. State machines go on whenever
+/// `kineto_advance` is called, playing or paused.
 ///
 /// # Safety
 ///
@@ -1241,7 +1256,8 @@ pub unsafe extern "C" fn kineto_play(player: *mut KinetoPlayerHandle) -> KinetoS
     })
 }
 
-/// Pause playback, leaving the playhead where it is.
+/// Pause the timeline, leaving the playhead where it is. State machines go on;
+/// to freeze everything, stop calling `kineto_advance`.
 ///
 /// # Safety
 ///
@@ -1252,6 +1268,18 @@ pub unsafe extern "C" fn kineto_pause(player: *mut KinetoPlayerHandle) -> Kineto
         handle.player.pause();
         handle.set_error("");
         KinetoStatus::Ok
+    })
+}
+
+/// Whether the timeline is playing. False for a null player.
+///
+/// # Safety
+///
+/// `player` must be null or a pointer returned by `kineto_load`.
+#[no_mangle]
+pub unsafe extern "C" fn kineto_is_playing(player: *const KinetoPlayerHandle) -> bool {
+    unsafe { player.as_ref() }.is_some_and(|handle| {
+        !handle.failed && handle.player.play_state() == crate::player::PlayState::Playing
     })
 }
 
@@ -1299,7 +1327,7 @@ pub unsafe extern "C" fn kineto_select_animation(
 }
 
 /// Every audio file the document refers to, as newline-joined
-/// `asset_id\tfile_name\tduration` records (issue #111).
+/// `asset_id\tfile_name\tduration` records.
 ///
 /// A `.kvk` names its audio and carries none of it, so this is how a host
 /// knows what to ask the user for — before anything is bound and before

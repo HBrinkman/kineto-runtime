@@ -31,6 +31,14 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             syncFrameLoop()
         }
 
+    /**
+     * Whether this view moves the player on every frame.
+     *
+     * False freezes everything, state machines included, whatever [KinetoPlayer.play]
+     * says: use it to hold a frame, or to call [KinetoPlayer.advance] yourself. To
+     * start with only the timeline standing still, call [KinetoPlayer.pause] and leave
+     * this true.
+     */
     var autoplay: Boolean = true
         set(value) {
             field = value

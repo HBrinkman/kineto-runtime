@@ -61,7 +61,7 @@ struct MachineRuntimeState {
     /// API (`active_state`, `active_transition`, `transition_progress`)
     /// reports.
     eval_state: SmEvalState,
-    /// Every other layer's own state, keyed by layer id (issue #98).
+    /// Every other layer's own state, keyed by layer id.
     ///
     /// Each carries its own elapsed seconds, so a Face layer sitting in a
     /// two-second state and a Mouth layer flicking between short ones keep
@@ -122,11 +122,11 @@ pub struct KinetoPlayer {
     /// for other loop modes. Tracked explicitly rather than re-derived from
     /// `current_time` each tick — deriving it from the bounced time alone
     /// loses cycle parity and freezes the clip at its end under real
-    /// per-frame ticking (issue #43).
+    /// per-frame ticking.
     direction: i8,
     play_state: PlayState,
     machines: HashMap<String, MachineRuntimeState>,
-    /// Sounds fired since the host last collected them (issue #111).
+    /// Sounds fired since the host last collected them.
     ///
     /// The engine has no audio device and a `.kvk` carries no sound files, so
     /// firing a sound means *telling the host*. Buffered rather than returned
@@ -258,11 +258,11 @@ impl KinetoPlayer {
         Ok(())
     }
 
-    /// Sets a number input to a normalised `0..1` value.
+    /// Sets a number input, in the units its author chose.
     ///
-    /// Out-of-range values are kept as given and clamped where they are read,
-    /// so a host that feeds raw pointer coordinates it has not normalised yet
-    /// gets a pinned property rather than a rig flung off-canvas.
+    /// The value is kept as given: blend states compare it with thresholds that can
+    /// lie anywhere. A property binding reads `0..1` and clamps to that, so raw
+    /// pointer coordinates pin the property rather than fling the rig off-canvas.
     pub fn set_number(
         &mut self,
         state_machine_id: &str,
@@ -304,6 +304,15 @@ impl KinetoPlayer {
             .and_then(|machine| machine.eval_state.active_transition_id.as_deref())
     }
 
+    /// [`Self::transition_progress`] for a host: 0 without a transition, and an
+    /// error for a machine the document does not have.
+    pub fn checked_transition_progress(&self, state_machine_id: &str) -> Result<f64, String> {
+        if !self.machines.contains_key(state_machine_id) {
+            return Err(format!("Unknown state machine id \"{state_machine_id}\""));
+        }
+        Ok(self.transition_progress(state_machine_id).unwrap_or(0.0))
+    }
+
     pub fn transition_progress(&self, state_machine_id: &str) -> Option<f64> {
         let machine_state = self.machines.get(state_machine_id)?;
         let transition_id = machine_state.eval_state.active_transition_id.as_deref()?;
@@ -328,7 +337,7 @@ impl KinetoPlayer {
     ///
     /// Targets are checked before artwork: a hit area is deliberately drawn
     /// over the thing it covers, and it is usually larger, so answering with
-    /// the drawing underneath would make the region useless (issue #74).
+    /// the drawing underneath would make the region useless.
     pub fn hit_test_targets(
         &self,
         x: f64,
@@ -392,7 +401,7 @@ impl KinetoPlayer {
         // whether or not it landed on anything. The editor drives them from
         // the canvas box (`preview_pointer_drive.dart:255-266`); the runtime
         // had no source field at all, so a document with a pointer-driven
-        // input sat still unless the host app knew to feed it (issue #111).
+        // input sat still unless the host app knew to feed it.
         self.drive_pointer_inputs(x, y)?;
         self.drive_target_extent_bindings(x, y)?;
 
@@ -403,7 +412,7 @@ impl KinetoPlayer {
         //
         // Holding the last position instead is what made the animation appear
         // to freeze after a tap: the follow wins over the keyframes, so a
-        // target left parked there never moved again (issue #111).
+        // target left parked there never moved again.
         if event == format::ListenerEventKind::PointerUp
             || event == format::ListenerEventKind::PointerExit
         {
@@ -526,7 +535,7 @@ impl KinetoPlayer {
                 }
                 fired.push(listener.id().to_owned());
 
-                // A `PlayAudio` listener writes no input at all (issue #111):
+                // A `PlayAudio` listener writes no input at all:
                 // it names a sound, which is reported to the host rather than
                 // played here.
                 if listener.action() == format::ListenerActionKind::PlayAudio {
@@ -536,7 +545,7 @@ impl KinetoPlayer {
                     continue;
                 }
 
-                // Read the action first, then the input: since issue #111
+                // Read the action first, then the input:
                 // `input_id` is optional in the schema, and a listener that
                 // names none is malformed rather than meaningful.
                 let Some(input_id) = listener.input_id() else {
@@ -591,12 +600,11 @@ impl KinetoPlayer {
             };
         }
 
-        self.fired_audio_event_ids.extend(audio);
+        self.queue_fired_audio(audio);
         Ok(fired)
     }
 
-    /// Takes the sounds fired since the last call, in the order they fired
-    /// (issue #111).
+    /// Takes the sounds fired since the last call, in the order they fired.
     ///
     /// Draining, not peeking: each firing must reach the host exactly once,
     /// and a host that polls every frame would otherwise replay the whole
@@ -606,7 +614,15 @@ impl KinetoPlayer {
         std::mem::take(&mut self.fired_audio_event_ids)
     }
 
-    /// What the timeline's audio should be doing right now (issue #111).
+    /// Keeps the latest firings for a host that takes them. One that never does,
+    /// because it plays no sound, must not collect them for as long as it runs.
+    fn queue_fired_audio(&mut self, fired: Vec<String>) {
+        let queue = &mut self.fired_audio_event_ids;
+        queue.extend(fired);
+        queue.drain(..queue.len().saturating_sub(MAX_QUEUED_SOUNDS));
+    }
+
+    /// What the timeline's audio should be doing right now.
     ///
     /// One entry per audio clip that is audible at the current playhead, as
     /// `(track_id, asset_id, file_name, source_position_seconds, volume)`.
@@ -800,7 +816,7 @@ impl KinetoPlayer {
     /// The catalogue a host needs to *ask for* files: a `.kvk` names the audio
     /// it wants and carries none of it, so a reference app has to be able to
     /// say "this document needs calm-inspiring-technologie.mp3" before
-    /// anything is bound (issue #111).
+    /// anything is bound.
     ///
     /// Covers timeline tracks and machine sounds alike — both resolve through
     /// the same assets.
@@ -823,7 +839,7 @@ impl KinetoPlayer {
     /// The document's state machines, as `(id, name)`.
     ///
     /// Introspection for a host that has to *show* a document rather than
-    /// drive a known one — a reference app's machine picker (issue #111).
+    /// drive a known one — a reference app's machine picker.
     pub fn state_machines(&self) -> Result<Vec<(String, String)>, format::InvalidFlatbuffer> {
         let document = self.document()?;
         Ok(document
@@ -913,8 +929,8 @@ impl KinetoPlayer {
         let document = self.document()?;
         // Hit-test the pose on screen, not the authored one: the drawn
         // geometry of this frame (deformed, morphed, composed through every
-        // group and attachment), front to back in its paint order (issues
-        // #74, #214). Every node kind the renderer draws can be hit, not only
+        // group and attachment), front to back in its paint order.
+        // Every node kind the renderer draws can be hit, not only
         // rectangles and ellipses.
         let frame = self.evaluate_frame()?;
         let scene = crate::render::build_hit_scene(document, &frame, &self.assets);
@@ -977,12 +993,12 @@ impl KinetoPlayer {
             state.input_values = cleared;
         }
         self.machines = next;
-        self.fired_audio_event_ids.extend(fired_audio);
+        self.queue_fired_audio(fired_audio);
         Ok(())
     }
 
     /// Folds every enabled layer above the base into `base_overrides`, in
-    /// stack order, through the shared value-level seam (issue #96).
+    /// stack order, through the shared value-level seam.
     ///
     /// Each layer contributes only the properties its own active clip
     /// animates, sampled at that layer's own elapsed seconds and wrapped into
@@ -1025,7 +1041,7 @@ impl KinetoPlayer {
         // existed since the transition manager was written and its only caller
         // was a test: the runtime kept the *source* state active for the whole
         // duration and switched at the end, so every transition was a hard cut
-        // on device while the editor faded (issue #111 parity audit §5.1).
+        // on device while the editor faded.
         let mut node_overrides = match self.transition_pose(&document) {
             Some(pose) => pose,
             None => match self.blend_pose(&document) {
@@ -1035,14 +1051,14 @@ impl KinetoPlayer {
                     .unwrap_or_default(),
             },
         };
-        // Layers above the base fold in on top, each sampled at its own clock
-        // (issue #98). The base layer keeps taking `current_time` — it is the
+        // Layers above the base fold in on top, each sampled at its own clock.
+        // The base layer keeps taking `current_time` — it is the
         // clock `seek`, the loop mode and the host API all operate on — so a
         // document with no extra layers produces byte-for-byte the pose it
         // always did and never reaches the fold at all.
         node_overrides = self.apply_layer_poses(&document, node_overrides);
         // Merged over the clip's own overrides: a bound property beats a
-        // keyframed one on the same property (issue #74).
+        // keyframed one on the same property.
         apply_bindings(&document, &self.number_values(), &mut node_overrides);
 
         let mut bones = bones_from_document(&document);
@@ -1057,7 +1073,7 @@ impl KinetoPlayer {
             // Stretch. This used to export as BoneRotation — the "closest
             // analogue" — which not only failed to stretch the bone but
             // *overwrote* any real rotation track on it, because overrides are
-            // keyed by property (issue #111).
+            // keyed by property.
             if let Some(length) = overrides.scalar("boneLength") {
                 let original = bone.length;
                 bone.length = length.max(0.0);
@@ -1066,7 +1082,7 @@ impl KinetoPlayer {
                     stretches.insert(bone.id.clone(), (original, change));
                 }
             }
-            // A keyed joint move (issue #214), in the space of `local_x/y`.
+            // A keyed joint move, in the space of `local_x/y`.
             // Only the posed bone moves: the bind pose skinning measures
             // against is solved from the file, so the artwork the bone
             // carries follows the joint — as `bonesForFrame` does in Dart.
@@ -1106,14 +1122,14 @@ impl KinetoPlayer {
         }
 
         // A group carries the targets inside it, the way it carries the
-        // artwork inside it (issue #74). Applied after the keyframes, which
+        // artwork inside it. Applied after the keyframes, which
         // are authored in the same space as the stored position, and before
         // the solve, which reads world space.
         let carries = group_carry_deltas(&document, &node_overrides);
         let mut roots_before_groups = HashMap::new();
         if !carries.is_empty() {
             // A group carries the rig rooted in it, too: root bones only,
-            // because FK carries their children off them (issue #74).
+            // because FK carries their children off them.
             for bone in &mut bones {
                 let Some(group_id) = bone.group_id.as_deref() else {
                     continue;
@@ -1156,7 +1172,7 @@ impl KinetoPlayer {
         let mut fk = evaluate_skeletal_from_fk(&bones, &chains, &targets, initial_fk);
 
         // Constraints run last, on the posed targets: an iris follows the
-        // target *after* the timeline has moved it (issue #111). Their result
+        // target *after* the timeline has moved it. Their result
         // is written back as node overrides, which is how the rest of the
         // pipeline — renderer included — already reads a posed node.
         let target_positions: HashMap<String, (f64, f64)> = targets
@@ -1299,7 +1315,7 @@ impl KinetoPlayer {
     /// fires no listeners at all.
     ///
     /// Without this a following target only updated on tap, so "look at my
-    /// finger" meant "look where I last tapped" (issue #111).
+    /// finger" meant "look where I last tapped".
     ///
     /// The only listeners a move fires are Pointer Enter and Exit, as the
     /// pointer crosses a subject's edge (see [`Self::pointer_event`]); a mouse
@@ -1344,8 +1360,8 @@ impl KinetoPlayer {
         ))
     }
 
-    /// The artboard background the surface clears to, as straight RGBA
-    /// (issue #233). `[0, 0, 0, 0]` is transparent — no background, or a
+    /// The artboard background the surface clears to, as straight RGBA.
+    /// `[0, 0, 0, 0]` is transparent — no background, or a
     /// fully clear one — so a host reads one shape either way.
     pub fn background_color(&self) -> Result<[u8; 4], format::InvalidFlatbuffer> {
         let document = self.document()?;
@@ -1356,7 +1372,7 @@ impl KinetoPlayer {
     ///
     /// The third interaction mode, "exposes": the target's position *becomes*
     /// the pointer's, so a constraint reading it aims whatever it drives — an
-    /// iris, a head — at the touch. None of it travelled before issue #111, so
+    /// iris, a head — at the touch. None of it travelled at first, so
     /// a document configured this way did nothing at all at runtime while the
     /// editor's preview followed along.
     ///
@@ -1474,7 +1490,7 @@ impl KinetoPlayer {
     /// preview moved it. `hit_test_targets` existed and was used only to pick
     /// a subject for listeners, which is why a tap logged "0 listeners" on a
     /// document whose targets were never driven by listeners in the first
-    /// place (issue #111).
+    /// place.
     ///
     /// Mirrors `_driveWithinExtent` (`preview_pointer_drive.dart:419-452`),
     /// including its deliberate indifference to the input's `source`: an input
@@ -1629,8 +1645,7 @@ impl KinetoPlayer {
     /// plain animation.
     ///
     /// A blend state used to export as an animation state with an empty clip
-    /// id, so it posed nothing at all on device while the editor blended
-    /// (issue #111).
+    /// id, so it posed nothing at all on device while the editor blended.
     fn blend_pose(
         &self,
         document: &format::Document<'_>,
@@ -1697,7 +1712,7 @@ impl KinetoPlayer {
     /// the player's single global playhead instead, and the two diverge the
     /// moment a machine changes state: a one-shot clip finishing sets that
     /// playhead to its duration and stops the player, so coming back to a
-    /// looping clip rendered its last frame forever (issue #111).
+    /// looping clip rendered its last frame forever.
     fn active_clip_from_state_machine(
         &self,
         document: format::Document<'_>,
@@ -1754,7 +1769,7 @@ impl KinetoPlayer {
     /// Handles `Loop` and `OneShot` wrapping. `PingPong` is advanced via
     /// [`Self::advance_ping_pong`] instead — the bounced-time-only approach
     /// this used to also handle for `PingPong` lost cycle parity and froze
-    /// playback at the clip end (issue #43).
+    /// playback at the clip end.
     fn clamp_or_loop(&mut self, duration: f64, loop_mode: format::LoopMode) {
         if duration <= 0.0 || self.current_time < duration {
             return;
@@ -1785,14 +1800,36 @@ impl KinetoPlayer {
         else {
             return Err(format!("Unknown state machine id \"{state_machine_id}\""));
         };
-        let input = machine
-            .inputs()
-            .unwrap_or_default()
-            .iter()
-            .find(|input| input.name() == input_name && input.kind() == kind);
-        input
-            .map(|input| input.id().to_owned())
-            .ok_or_else(|| format!("Unknown input name \"{input_name}\""))
+        let mut other_kind = None;
+        for input in machine.inputs().unwrap_or_default().iter() {
+            if input.name() != input_name {
+                continue;
+            }
+            if input.kind() == kind {
+                return Ok(input.id().to_owned());
+            }
+            other_kind = Some(input.kind());
+        }
+        Err(match other_kind {
+            Some(other) => format!(
+                "Input \"{input_name}\" is a {}, not a {}",
+                input_kind_name(other),
+                input_kind_name(kind)
+            ),
+            None => format!("Unknown input name \"{input_name}\""),
+        })
+    }
+}
+
+/// Far more than one frame fires. A host that takes them every frame loses none.
+const MAX_QUEUED_SOUNDS: usize = 256;
+
+fn input_kind_name(kind: format::InputKind) -> &'static str {
+    match kind {
+        format::InputKind::Bool => "bool",
+        format::InputKind::Trigger => "trigger",
+        format::InputKind::Number => "number",
+        _ => "kind this version does not know",
     }
 }
 
@@ -1963,15 +2000,14 @@ fn find_machine_input<'a>(
 ///
 /// The file stores it as f32, so 0.4 s reads back as 0.4000000059. Wrapping by
 /// that held a looping clip on its last frame for one frame too long whenever
-/// a loop ended exactly on a frame, where the editor had already restarted it
-/// (issue #382).
+/// a loop ended exactly on a frame, where the editor had already restarted it.
 fn authored_duration(animation: &format::Animation<'_>) -> f64 {
     (f64::from(animation.duration()) * 1e6).round() / 1e6
 }
 
 /// Wraps `elapsed` into `animation`'s own duration, honouring its loop mode,
 /// so blended layers of different lengths each stay in phase with their own
-/// loop rather than freezing at the end of the shortest one (issue #98).
+/// loop rather than freezing at the end of the shortest one.
 fn looped_time(animation: &format::Animation<'_>, elapsed: f64) -> f64 {
     let duration = authored_duration(animation);
     if duration <= 0.0 {

@@ -18,30 +18,25 @@ pub struct KinetoWasmPlayer {
 impl KinetoWasmPlayer {
     #[wasm_bindgen(constructor)]
     pub fn new(bytes: &[u8]) -> Result<KinetoWasmPlayer, JsValue> {
+        if bytes.is_empty() {
+            return Err(js_error(LOAD_FAILED, "the document is empty"));
+        }
         match KinetoPlayer::load(bytes.to_vec()) {
             Ok(mut player) => {
-                player.play().map_err(js_error)?;
+                player.play().map_err(|error| js_error(LOAD_FAILED, error))?;
                 Ok(KinetoWasmPlayer {
                     player,
                     last_error: String::new(),
                     canvas_cache: canvas::CanvasCache::default(),
                 })
             }
-            Err(error) => Err(js_error(error)),
+            Err(error) => Err(js_error(LOAD_FAILED, error)),
         }
     }
 
     pub fn advance(&mut self, delta_seconds: f64) -> Result<(), JsValue> {
-        match self.player.advance(delta_seconds) {
-            Ok(_) => {
-                self.last_error.clear();
-                Ok(())
-            }
-            Err(error) => {
-                self.last_error = error.to_string();
-                Err(js_error(error))
-            }
-        }
+        let result = self.player.advance(delta_seconds).map(|_| ());
+        self.answer(ADVANCE_FAILED, result)
     }
 
     #[wasm_bindgen(js_name = setBool)]
@@ -51,20 +46,12 @@ impl KinetoWasmPlayer {
         input_name: &str,
         value: bool,
     ) -> Result<(), JsValue> {
-        match self.player.set_bool(state_machine_id, input_name, value) {
-            Ok(()) => {
-                self.last_error.clear();
-                Ok(())
-            }
-            Err(error) => {
-                self.last_error = error.clone();
-                Err(JsValue::from_str(&error))
-            }
-        }
+        let result = self.player.set_bool(state_machine_id, input_name, value);
+        self.answer(INVALID_ARGUMENT, result)
     }
 
     /// Deliver a pointer event at a document point; returns how many
-    /// listeners fired (issue #74).
+    /// listeners fired.
     #[wasm_bindgen(js_name = pointerEvent)]
     pub fn pointer_event(&mut self, event: &str, x: f64, y: f64) -> Result<usize, JsValue> {
         let kind = match event {
@@ -74,21 +61,12 @@ impl KinetoWasmPlayer {
             "exit" => crate::format::ListenerEventKind::PointerExit,
             other => {
                 let message = format!("Unknown pointer event \"{other}\"");
-                self.last_error = message.clone();
-                return Err(JsValue::from_str(&message));
+                return self.answer(INVALID_ARGUMENT, Err(message));
             }
         };
 
-        match self.player.pointer_event(kind, x, y) {
-            Ok(fired) => {
-                self.last_error.clear();
-                Ok(fired.len())
-            }
-            Err(error) => {
-                self.last_error = error.to_string();
-                Err(JsValue::from_str(&self.last_error))
-            }
-        }
+        let result = self.player.pointer_event(kind, x, y).map(|fired| fired.len());
+        self.answer(INVALID_ARGUMENT, result)
     }
 
     /// Deliver a pointer move (a drag, or a mouse hovering with no button
@@ -98,20 +76,11 @@ impl KinetoWasmPlayer {
     /// touch lifts, so whatever was hovered fires Exit.
     #[wasm_bindgen(js_name = pointerMoved)]
     pub fn pointer_moved(&mut self, x: f64, y: f64) -> Result<usize, JsValue> {
-        match self.player.pointer_moved(x, y) {
-            Ok(fired) => {
-                self.last_error.clear();
-                Ok(fired.len())
-            }
-            Err(error) => {
-                self.last_error = error.to_string();
-                Err(JsValue::from_str(&self.last_error))
-            }
-        }
+        let result = self.player.pointer_moved(x, y).map(|fired| fired.len());
+        self.answer(INVALID_ARGUMENT, result)
     }
 
-    /// Take the sounds fired since the last call, as an array of event ids
-    /// (issue #111).
+    /// Take the sounds fired since the last call, as an array of event ids.
     ///
     /// A `.kvk` carries no audio bytes: the runtime says *which* sound fired
     /// and the page plays whatever it ships for that event. Draining, so a
@@ -135,7 +104,7 @@ impl KinetoWasmPlayer {
         let clips = self
             .player
             .active_audio_clips()
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            .map_err(|error| js_error(INVALID_ARGUMENT, error))?;
         let array = js_sys::Array::new();
         for (track_id, asset_id, file_name, position, volume) in clips {
             let entry = js_sys::Object::new();
@@ -160,7 +129,7 @@ impl KinetoWasmPlayer {
         let events = self
             .player
             .audio_events()
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            .map_err(|error| js_error(INVALID_ARGUMENT, error))?;
         let array = js_sys::Array::new();
         for (id, name, source) in events {
             let entry = js_sys::Object::new();
@@ -194,30 +163,14 @@ impl KinetoWasmPlayer {
         input_name: &str,
         value: f64,
     ) -> Result<(), JsValue> {
-        match self.player.set_number(state_machine_id, input_name, value) {
-            Ok(()) => {
-                self.last_error.clear();
-                Ok(())
-            }
-            Err(error) => {
-                self.last_error = error.clone();
-                Err(JsValue::from_str(&error))
-            }
-        }
+        let result = self.player.set_number(state_machine_id, input_name, value);
+        self.answer(INVALID_ARGUMENT, result)
     }
 
     #[wasm_bindgen(js_name = setTrigger)]
     pub fn set_trigger(&mut self, state_machine_id: &str, input_name: &str) -> Result<(), JsValue> {
-        match self.player.set_trigger(state_machine_id, input_name) {
-            Ok(()) => {
-                self.last_error.clear();
-                Ok(())
-            }
-            Err(error) => {
-                self.last_error = error.clone();
-                Err(JsValue::from_str(&error))
-            }
-        }
+        let result = self.player.set_trigger(state_machine_id, input_name);
+        self.answer(INVALID_ARGUMENT, result)
     }
 
     #[wasm_bindgen(js_name = activeState)]
@@ -234,11 +187,13 @@ impl KinetoWasmPlayer {
             .map(str::to_owned)
     }
 
+    /// Progress of the running transition in `0..1`, and 0 without one. Throws for
+    /// a machine the document does not have.
     #[wasm_bindgen(js_name = transitionProgress)]
-    pub fn transition_progress(&self, state_machine_id: &str) -> f64 {
+    pub fn transition_progress(&self, state_machine_id: &str) -> Result<f64, JsValue> {
         self.player
-            .transition_progress(state_machine_id)
-            .unwrap_or(0.0)
+            .checked_transition_progress(state_machine_id)
+            .map_err(|error| js_error(INVALID_ARGUMENT, error))
     }
 
     /// One evaluated scalar of the current frame, e.g.
@@ -257,14 +212,14 @@ impl KinetoWasmPlayer {
             .scalar(key)
     }
 
-    /// The artboard background as straight RGBA bytes `[r, g, b, a]`
-    /// (issue #233); `[0, 0, 0, 0]` is transparent.
+    /// The artboard background as straight RGBA bytes `[r, g, b, a]`;
+    /// `[0, 0, 0, 0]` is transparent.
     #[wasm_bindgen(js_name = backgroundColor)]
     pub fn background_color(&self) -> Result<Vec<u8>, JsValue> {
         self.player
             .background_color()
             .map(|rgba| rgba.to_vec())
-            .map_err(js_error)
+            .map_err(|error| js_error(INVALID_ARGUMENT, error))
     }
 
     /// Maps a point on a canvas of `surface_width` × `surface_height` pixels
@@ -273,15 +228,15 @@ impl KinetoWasmPlayer {
     #[wasm_bindgen(js_name = documentPoint)]
     pub fn document_point(
         &self,
-        x: f64,
-        y: f64,
         surface_width: f64,
         surface_height: f64,
+        x: f64,
+        y: f64,
     ) -> Result<Vec<f64>, JsValue> {
         self.player
             .document_point(surface_width, surface_height, x, y)
             .map(|(x, y)| vec![x, y])
-            .map_err(js_error)
+            .map_err(|error| js_error(INVALID_ARGUMENT, error))
     }
 
     #[wasm_bindgen(js_name = hitTestDocumentPoint)]
@@ -297,10 +252,8 @@ impl KinetoWasmPlayer {
     /// like the device surfaces (see `documentPoint`).
     #[wasm_bindgen(js_name = renderToCanvas)]
     pub fn render_to_canvas(&mut self, canvas_id: &str) -> Result<(), JsValue> {
-        let canvas = canvas_by_id(canvas_id).map_err(|error| {
-            self.last_error = error;
-            JsValue::from_str(&self.last_error)
-        })?;
+        let canvas = canvas_by_id(canvas_id);
+        let canvas = self.answer(INVALID_ARGUMENT, canvas)?;
         self.render_to_canvas_element(&canvas)
     }
 
@@ -312,19 +265,19 @@ impl KinetoWasmPlayer {
         &mut self,
         canvas: &web_sys::HtmlCanvasElement,
     ) -> Result<(), JsValue> {
-        let frame = self.player.current_frame().map_err(js_error)?;
-        let scene = self.player.render_scene(&frame).map_err(js_error)?;
-        render_scene_to_canvas(canvas, &scene, &mut self.canvas_cache).map_err(|error| {
-            self.last_error = error;
-            JsValue::from_str(&self.last_error)
-        })?;
-        self.last_error.clear();
-        Ok(())
+        let result = self
+            .player
+            .current_frame()
+            .and_then(|frame| self.player.render_scene(&frame))
+            .map_err(|error| error.to_string())
+            .and_then(|scene| render_scene_to_canvas(canvas, &scene, &mut self.canvas_cache));
+        self.answer(RENDER_FAILED, result)
     }
 
-    /// Test hook: blur with the sampled gaussian (what a browser without
-    /// `CanvasRenderingContext2D.filter` gets) even where `filter` exists.
-    #[wasm_bindgen(js_name = setBlurFallback)]
+    /// Test hook, not part of the API: blur with the sampled gaussian (what a
+    /// browser without `CanvasRenderingContext2D.filter` gets) even where
+    /// `filter` exists.
+    #[wasm_bindgen(js_name = __setBlurFallback, skip_typescript)]
     pub fn set_blur_fallback(&mut self, enabled: bool) {
         self.canvas_cache.force_blur_fallback = enabled;
     }
@@ -333,16 +286,8 @@ impl KinetoWasmPlayer {
     /// timeline while playing. A new player is already playing. Mirrors
     /// `kineto_play`.
     pub fn play(&mut self) -> Result<(), JsValue> {
-        match self.player.play() {
-            Ok(_) => {
-                self.last_error.clear();
-                Ok(())
-            }
-            Err(error) => {
-                self.last_error = error.to_string();
-                Err(js_error(error))
-            }
-        }
+        let result = self.player.play().map(|_| ());
+        self.answer(INVALID_ARGUMENT, result)
     }
 
     /// Pause the timeline, leaving the playhead where it is. Mirrors
@@ -369,25 +314,17 @@ impl KinetoWasmPlayer {
             .map(|clips| clips.iter().any(|(id, _, _)| id == animation_id))
             .unwrap_or(false);
         if !known {
-            self.last_error = format!("Unknown animation id \"{animation_id}\"");
-            return Err(JsValue::from_str(&self.last_error));
+            let message = format!("Unknown animation id \"{animation_id}\"");
+            return self.answer(INVALID_ARGUMENT, Err(message));
         }
-        match self.player.select_animation(animation_id) {
-            Ok(()) => {
-                self.last_error.clear();
-                Ok(())
-            }
-            Err(error) => {
-                self.last_error = error.to_string();
-                Err(js_error(error))
-            }
-        }
+        let result = self.player.select_animation(animation_id);
+        self.answer(INVALID_ARGUMENT, result)
     }
 
     /// The document's animation clips, as `{ id, name, duration }` objects
     /// (seconds). Mirrors `kineto_animations`.
     pub fn animations(&self) -> Result<js_sys::Array, JsValue> {
-        let clips = self.player.animations().map_err(js_error)?;
+        let clips = self.player.animations().map_err(|error| js_error(INVALID_ARGUMENT, error))?;
         Ok(clips
             .into_iter()
             .map(|(id, name, duration)| {
@@ -404,7 +341,7 @@ impl KinetoWasmPlayer {
     /// `kineto_state_machines`.
     #[wasm_bindgen(js_name = stateMachines)]
     pub fn state_machines(&self) -> Result<js_sys::Array, JsValue> {
-        let machines = self.player.state_machines().map_err(js_error)?;
+        let machines = self.player.state_machines().map_err(|error| js_error(INVALID_ARGUMENT, error))?;
         Ok(machines
             .into_iter()
             .map(|(id, name)| {
@@ -425,7 +362,7 @@ impl KinetoWasmPlayer {
         let inputs = self
             .player
             .machine_inputs(state_machine_id)
-            .map_err(js_error)?;
+            .map_err(|error| js_error(INVALID_ARGUMENT, error))?;
         Ok(inputs
             .into_iter()
             .map(|(id, name, kind, default_bool, default_number)| {
@@ -449,7 +386,7 @@ impl KinetoWasmPlayer {
     /// duration }` objects. Mirrors `kineto_audio_assets`.
     #[wasm_bindgen(js_name = audioAssets)]
     pub fn audio_assets(&self) -> Result<js_sys::Array, JsValue> {
-        let assets = self.player.audio_assets().map_err(js_error)?;
+        let assets = self.player.audio_assets().map_err(|error| js_error(INVALID_ARGUMENT, error))?;
         Ok(assets
             .into_iter()
             .map(|(id, name, duration)| {
@@ -468,8 +405,29 @@ impl KinetoWasmPlayer {
     }
 }
 
-fn js_error(error: impl ToString) -> JsValue {
-    JsValue::from_str(&error.to_string())
+impl KinetoWasmPlayer {
+    /// Keeps what went wrong for `lastError`, and throws it.
+    fn answer<T>(&mut self, status: &str, result: Result<T, impl ToString>) -> Result<T, JsValue> {
+        self.last_error = match &result {
+            Ok(_) => String::new(),
+            Err(error) => error.to_string(),
+        };
+        result.map_err(|error| js_error(status, error))
+    }
+}
+
+// The names `KinetoStatus` has on the other platforms.
+const INVALID_ARGUMENT: &str = "invalidArgument";
+const LOAD_FAILED: &str = "loadFailed";
+const ADVANCE_FAILED: &str = "advanceFailed";
+const RENDER_FAILED: &str = "renderFailed";
+
+/// An `Error` named `KinetoError`, with the kind of failure in `status`.
+fn js_error(status: &str, error: impl ToString) -> JsValue {
+    let js = js_sys::Error::new(&error.to_string());
+    js.set_name("KinetoError");
+    let _ = js_sys::Reflect::set(&js, &"status".into(), &status.into());
+    js.into()
 }
 
 fn js_object(entries: &[(&str, JsValue)]) -> JsValue {
@@ -569,7 +527,7 @@ impl Bounds {
     fn include_command(&mut self, command: &RenderCommand) {
         let t = command.transform;
         // Through the groups above this node as well, or a grouped drawing
-        // would size the canvas from where it is not (issue #74).
+        // would size the canvas from where it is not.
         let mut include_local = |x: f64, y: f64| {
             let (x, y) = crate::hierarchy::apply_point(command.parent, x, y);
             self.include(x, y);

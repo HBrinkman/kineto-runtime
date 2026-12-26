@@ -6,7 +6,7 @@
 # engine's C ABI requires this before Swift can link it — keeping the binary
 # out of Git avoids adding a large, non-reproducible blob on every rebuild.
 # This is also how the artifact drifted far enough that the package stopped compiling
-# (issue #111: `kineto_engine.h` predated the Rust source and was missing
+# (`kineto_engine.h` predated the Rust source and was missing
 # KinetoPointerEvent entirely).
 #
 # Prerequisites:

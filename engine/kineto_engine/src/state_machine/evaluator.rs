@@ -16,7 +16,7 @@ impl Eq for OrderedF64 {}
 pub struct SmInputValues {
     pub bool_values: HashMap<String, bool>,
     pub pending_trigger_ids: HashSet<String>,
-    /// Normalised `0..1` values per number input (issue #74). Absent means
+    /// Normalised `0..1` values per number input. Absent means
     /// "not driven yet", which is not the same as driven to zero: a binding on
     /// an input nobody has set must leave its property alone.
     pub number_values: HashMap<String, OrderedF64>,
@@ -71,7 +71,7 @@ pub struct SmAdvanceResult {
     pub state: SmEvalState,
     pub input_values: SmInputValues,
     pub consumed_trigger_ids: HashSet<String>,
-    /// Audio events this tick started, in transition order (issue #111).
+    /// Audio events this tick started, in transition order.
     ///
     /// Reported, never played: the engine has no audio device and a `.kvk`
     /// carries no sound files. The host is told what fired and plays whatever
@@ -83,7 +83,7 @@ pub struct SmAdvanceResult {
 }
 
 /// One layer's graph, addressed uniformly whether it is the base layer or one
-/// stacked above it (issue #98).
+/// stacked above it.
 ///
 /// The base layer lives in the machine's own `states`/`transitions`; every
 /// other layer has an `SMLayer` of its own. Both sides keep reading the
@@ -325,7 +325,7 @@ fn speed_of(graph: LayerGraph<'_>, state_id: &str) -> f64 {
         .map_or(1.0, |state| (state.speed() as f64).max(0.0))
 }
 
-/// The sounds a transition fires when it starts (issue #111).
+/// The sounds a transition fires when it starts.
 fn collect_audio_events(transition: format::SMTransition<'_>) -> Vec<String> {
     transition
         .audio_event_ids()
@@ -375,7 +375,7 @@ fn matches_transition(
 ) -> bool {
     // `enabled` is deliberately NOT consulted, matching
     // `state_machine_evaluator.dart:219-225`. The Enabled toggle was removed
-    // from the UI in issue #42, so nothing renders the flag — but documents
+    // from the UI, so nothing renders the flag — but documents
     // saved while it existed still carry `enabled: false`. Honouring it here
     // while the editor ignores it made such a transition work in the editor
     // and stay invisibly dead on device, with every surface looking correct

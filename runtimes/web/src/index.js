@@ -29,6 +29,8 @@ function containEngineErrors(Player) {
         if (!(error instanceof WebAssembly.RuntimeError)) throw error;
         const stopped = new Error(`Kineto player stopped after an internal error: ${error.message}`);
         stopped.cause = error;
+        stopped.name = "KinetoError";
+        stopped.status = "internalError";
         failures.set(this, stopped);
         // Its memory cannot be given back; keep the collector from trying.
         this.__destroy_into_raw?.();
@@ -81,7 +83,7 @@ export function attachPointerEvents(player, canvas, options = {}) {
     const sy = rect.height > 0 ? canvas.height / rect.height : 1;
     const x = (event.clientX - rect.left) * sx;
     const y = (event.clientY - rect.top) * sy;
-    const point = player.documentPoint(x, y, canvas.width, canvas.height);
+    const point = player.documentPoint(canvas.width, canvas.height, x, y);
     return [point[0], point[1]];
   };
 

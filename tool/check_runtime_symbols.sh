@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Guards the issue #54 runtime link: every Kineto engine C ABI symbol the
+# Guards the runtime link: every Kineto engine C ABI symbol the
 # Dart FFI bindings look up via DynamicLibrary.process() must be present in
 # the built iOS app binary. dart:ffi references are invisible to the static
 # linker, so -dead_strip silently removes unreferenced symbols — the app
@@ -39,8 +39,10 @@ SYMBOLS=(
   _kineto_get_transition_progress
   _kineto_gpu_prepare
   _kineto_hit_test_document_point
+  _kineto_is_playing
   _kineto_last_error_message
   _kineto_load
+  _kineto_load_last_error_message
   _kineto_machine_inputs
   _kineto_pause
   _kineto_play

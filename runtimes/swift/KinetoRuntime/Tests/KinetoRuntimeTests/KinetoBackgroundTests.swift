@@ -1,7 +1,7 @@
 import XCTest
 @testable import KinetoRuntime
 
-/// Issue #233 · the artboard background a `.kvk` carries. The same four files
+/// The artboard background a `.kvk` carries. The same four files
 /// and expectations as `engine/kineto_engine/tests/background_parity.rs` and
 /// `runtimes/parity/runtime_fixtures.json`; the Swift package must read the
 /// straight RGBA the editor exported. All zeros means transparent.

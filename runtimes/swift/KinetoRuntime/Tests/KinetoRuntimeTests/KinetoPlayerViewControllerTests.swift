@@ -13,7 +13,7 @@ extension XCTestCase {
     }
 }
 
-/// Issue #237: on the iOS Simulator the Metal device lacks the
+/// On the iOS Simulator the Metal device lacks the
 /// `INDIRECT_EXECUTION` downlevel flag vello needs, and hosting the controller
 /// used to abort the whole process instead of reaching its own error label.
 @MainActor

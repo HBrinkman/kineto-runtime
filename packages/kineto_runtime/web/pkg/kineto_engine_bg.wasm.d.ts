@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_kinetowasmplayer_free: (a: number, b: number) => void;
+export const kinetowasmplayer___setBlurFallback: (a: number, b: number) => void;
 export const kinetowasmplayer_activeAudioClips: (a: number) => [number, number, number];
 export const kinetowasmplayer_activeState: (a: number, b: number, c: number) => [number, number];
 export const kinetowasmplayer_activeTransition: (a: number, b: number, c: number) => [number, number];
@@ -24,13 +25,12 @@ export const kinetowasmplayer_pointerMoved: (a: number, b: number, c: number) =>
 export const kinetowasmplayer_renderToCanvas: (a: number, b: number, c: number) => [number, number];
 export const kinetowasmplayer_renderToCanvasElement: (a: number, b: any) => [number, number];
 export const kinetowasmplayer_selectAnimation: (a: number, b: number, c: number) => [number, number];
-export const kinetowasmplayer_setBlurFallback: (a: number, b: number) => void;
 export const kinetowasmplayer_setBool: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const kinetowasmplayer_setNumber: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const kinetowasmplayer_setTrigger: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const kinetowasmplayer_stateMachines: (a: number) => [number, number, number];
 export const kinetowasmplayer_takeFiredAudioEvents: (a: number) => any;
-export const kinetowasmplayer_transitionProgress: (a: number, b: number, c: number) => number;
+export const kinetowasmplayer_transitionProgress: (a: number, b: number, c: number) => [number, number, number];
 export const kineto_active_audio_clips: (a: number) => number;
 export const kineto_advance: (a: number, b: number) => number;
 export const kineto_animations: (a: number) => number;
@@ -44,14 +44,16 @@ export const kineto_get_active_transition: (a: number, b: number, c: number, d: 
 export const kineto_get_transition_progress: (a: number, b: number, c: number) => number;
 export const kineto_gpu_prepare: () => number;
 export const kineto_hit_test_document_point: (a: number, b: number, c: number, d: number, e: number) => number;
+export const kineto_is_playing: (a: number) => number;
 export const kineto_last_error_message: (a: number) => number;
 export const kineto_load: (a: number, b: number, c: number) => number;
+export const kineto_load_last_error_message: () => number;
 export const kineto_machine_inputs: (a: number, b: number) => number;
 export const kineto_override_scalar: (a: number, b: number, c: number, d: number) => number;
 export const kineto_pause: (a: number) => number;
 export const kineto_play: (a: number) => number;
 export const kineto_pointer_event: (a: number, b: number, c: number, d: number, e: number) => number;
-export const kineto_pointer_moved: (a: number, b: number, c: number) => number;
+export const kineto_pointer_moved: (a: number, b: number, c: number, d: number) => number;
 export const kineto_render: (a: number, b: number) => number;
 export const kineto_retain: (a: number) => number;
 export const kineto_select_animation: (a: number, b: number) => number;

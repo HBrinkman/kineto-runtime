@@ -1,4 +1,4 @@
-//! Cross-runtime pose parity (issue #214): Swap Groups, a stack that changes
+//! Cross-runtime pose parity: Swap Groups, a stack that changes
 //! over time and a keyed joint, frame by frame.
 //!
 //! `pose_runtime.kvk` is a synthetic puppet the editor's exporter wrote: a

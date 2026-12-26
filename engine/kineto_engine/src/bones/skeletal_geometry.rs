@@ -79,8 +79,7 @@ impl RuntimePathPoint {
 /// trip: the runtime used to apply the deform straight to node-local points,
 /// which agrees with the editor (`lbs_deformer.dart:139-165`) only when the
 /// node's world transform happens to be identity. Any rigged artwork inside a
-/// moved or scaled group deformed differently on device than in the editor
-/// (issue #111 parity audit §5.6).
+/// moved or scaled group deformed differently on device than in the editor.
 ///
 /// Passing identity for both is still meaningful: it deforms in the node's own
 /// space, which is what a top-level node's world matrix already is.

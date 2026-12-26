@@ -63,7 +63,7 @@ pattern too fine to draw becomes a solid line.
 
 An internal error stops the player that hit it, not the app: the C ABI returns a
 failure status and keeps the reason in `kineto_last_error_message`; the web
-wrappers throw an `Error`. Running out of memory or stack cannot be caught.
+wrappers throw a `KinetoError` with `status: "internalError"`. Running out of memory or stack cannot be caught.
 
 A player takes one call at a time. The Swift and Kotlin players lock for the
 app; on the C ABI the host does that itself.

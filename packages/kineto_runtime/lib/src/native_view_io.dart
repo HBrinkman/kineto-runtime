@@ -5,38 +5,14 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'kineto_player.dart';
 import 'kineto_player_native.dart';
-import 'kineto_sounds.dart';
+import 'native_view.dart';
 
-const String kinetoRuntimeViewType = 'kineto/runtime_player';
+const String _viewType = 'kineto/runtime_player';
 
-/// Plays a [KinetoPlayer] on a native surface and delivers touch to it.
-///
-/// Touch is read here, on the Flutter side, so Android and iOS share one path
-/// and the platform view never has to take part in gesture arbitration.
-final class KinetoPlayerView extends StatefulWidget {
-  const KinetoPlayerView({
-    super.key,
-    required this.player,
-    this.autoplay = true,
-    this.onPointerEvent,
-    this.sounds,
-  });
-
-  final KinetoPlayer player;
-  final bool autoplay;
-
-  /// With the number of listeners a touch fired. Without [sounds], pump audio
-  /// from here: a firing outside a frame reaches a host only if something asks.
-  final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
-
-  /// The files to play for the document's sounds, through the platform's own
-  /// audio director. Null plays nothing and leaves every firing to the host.
-  final KinetoSounds? sounds;
-
-  @override
-  State<KinetoPlayerView> createState() => _KinetoPlayerViewState();
-}
+State<KinetoPlayerView> createKinetoPlayerViewState() =>
+    _KinetoPlayerViewState();
 
 final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
   /// The reference this view's native side owns, taken once per native view.
@@ -56,7 +32,9 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
   Offset? _pressPoint;
 
   Map<String, Object?> _paramsFor(KinetoPlayerView view) => <String, Object?>{
-        'handle': _hasNativeView ? view.player.retainForView() : 0,
+        'handle': _hasNativeView
+            ? (view.player as NativeKinetoPlayer).retainForView()
+            : 0,
         'autoplay': view.autoplay,
         if (view.sounds != null) 'sounds': view.sounds!.toCreationParams(),
       };
@@ -164,7 +142,7 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
     if (Platform.isAndroid) {
       view = AndroidView(
         key: key,
-        viewType: kinetoRuntimeViewType,
+        viewType: _viewType,
         creationParams: _creationParams,
         creationParamsCodec: const StandardMessageCodec(),
         gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
@@ -172,7 +150,7 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
     } else if (Platform.isIOS) {
       view = UiKitView(
         key: key,
-        viewType: kinetoRuntimeViewType,
+        viewType: _viewType,
         creationParams: _creationParams,
         creationParamsCodec: const StandardMessageCodec(),
         gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},

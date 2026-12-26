@@ -1,4 +1,4 @@
-//! Issue #74: a number input driving a property through the runtime.
+//! A number input driving a property through the runtime.
 
 use std::collections::HashMap;
 
@@ -395,7 +395,7 @@ fn setting_a_number_by_the_wrong_kind_is_rejected() {
 /// 0..1 input across a target's extent — but nothing ever *wrote* that number,
 /// so an interactive target did nothing at runtime while the editor's preview
 /// moved it. A tap logged "0 listeners", which was true and useless: the
-/// mechanism was never listeners (issue #111).
+/// mechanism was never listeners.
 #[test]
 fn a_tap_inside_an_interactive_targets_extent_drives_its_bound_axes() {
     let bytes = build_doc(
@@ -457,7 +457,7 @@ fn a_tap_outside_the_extent_leaves_the_target_alone() {
 // The third mode, and the one that never travelled at all: the target's
 // position *becomes* the pointer's, so a constraint reading it aims whatever
 // it drives at the finger. A document set up this way did nothing at runtime
-// while the editor's preview followed along (issue #111).
+// while the editor's preview followed along.
 
 use kineto_engine::format::generated::kineto::{TargetFollowFeel, TargetFollowScope};
 
@@ -614,7 +614,7 @@ fn a_target_that_does_not_follow_stays_where_it_was_authored() {
 
 /// A drag has to keep updating a following target, not only the tap that
 /// started it. There is no Move listener in the editor, so a move is delivered
-/// as continuous input and fires nothing (issue #111).
+/// as continuous input and fires nothing.
 #[test]
 fn a_pointer_move_keeps_aiming_a_following_target() {
     let mut player = KinetoPlayer::load(follow_doc(
@@ -675,7 +675,7 @@ fn a_degenerate_drawable_maps_one_to_one() {
 ///
 /// Holding the last position instead is what made the animation look frozen
 /// after a tap: a following target wins over its keyframes, so one left parked
-/// there never moved again (issue #111).
+/// there never moved again.
 #[test]
 fn lifting_the_finger_releases_a_following_target() {
     let mut player = KinetoPlayer::load(follow_doc(

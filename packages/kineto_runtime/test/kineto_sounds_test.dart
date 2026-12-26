@@ -32,6 +32,7 @@ void main() {
           'pop.wav': {'kind': 'bytes', 'value': bytes, 'extension': 'wav'},
         },
         'timeline': false,
+        'iosAudioSession': 'unchanged',
       });
     });
 

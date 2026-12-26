@@ -24,7 +24,7 @@ pub struct RuntimeBone {
     pub min_rotation: f64,
     pub max_rotation: f64,
     /// The Group node that carries this bone through the Scene, on root bones
-    /// only (issue #74). The chain defines a bone's space; a group carries the
+    /// only. The chain defines a bone's space; a group carries the
     /// whole rig.
     pub group_id: Option<String>,
 }

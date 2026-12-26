@@ -78,6 +78,7 @@ let package = Package(
             resources: [
                 .copy("Fixtures/pointer_binding.kvk"),
                 .copy("Fixtures/hover.kvk"),
+                .copy("Fixtures/sounds_demo.kvk"),
                 .copy("Fixtures/background_half.kvk"),
                 .copy("Fixtures/background_opaque.kvk"),
                 .copy("Fixtures/background_off.kvk"),

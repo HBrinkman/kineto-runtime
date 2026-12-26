@@ -324,7 +324,10 @@ final class KinetoRuntimeSounds {
         director.onMiss = { miss in NSLog("KinetoRuntime no sound: \(miss)") }
         let wantsTimeline = (params["timeline"] as? NSNumber)?.boolValue ?? true
         timeline = wantsTimeline ? KinetoTimelineAudio(library: library) : nil
-        KinetoAudioSession.activatePlayback()
+        if params["iosAudioSession"] as? String == "playback",
+           let error = KinetoAudioSession.activatePlayback() {
+            NSLog("KinetoRuntime could not activate the audio session: \(error)")
+        }
     }
 
     /// Plays what fired since the last frame and converges the soundtrack.

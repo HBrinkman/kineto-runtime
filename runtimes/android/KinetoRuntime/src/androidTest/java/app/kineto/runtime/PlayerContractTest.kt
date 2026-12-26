@@ -28,10 +28,11 @@ class PlayerContractTest {
         for (bytes in listOf(byteArrayOf(0, 1, 2), ByteArray(4096) { 0x7f })) {
             val error = assertThrows(KinetoRuntimeException::class.java) { KinetoPlayer.load(bytes) }
             assertEquals(KinetoStatus.LOAD_FAILED, error.status)
+            assertTrue(error.message, error.message!!.length > "Unable to load .kvk data: ".length)
         }
-        // No bytes at all is the C ABI's "no input" status, on every host.
         val empty = assertThrows(KinetoRuntimeException::class.java) { KinetoPlayer.load(ByteArray(0)) }
-        assertEquals(KinetoStatus.NULL_POINTER, empty.status)
+        assertEquals(KinetoStatus.LOAD_FAILED, empty.status)
+        assertTrue(empty.message, empty.message!!.contains("empty"))
     }
 
     @Test
@@ -77,6 +78,27 @@ class PlayerContractTest {
                 player.selectAnimation("no-such-clip")
             }
             assertNull(player.activeState("no-such-machine"))
+            assertEquals(0.0, player.transitionProgress("machine-button"), 0.0)
+
+            val wrongKind = assertThrows(KinetoRuntimeException::class.java) {
+                player.setBool("machine-button", "press", true)
+            }
+            assertTrue(wrongKind.message, wrongKind.message!!.contains("is a trigger, not a bool"))
+
+            // Java's own UTF-8 writes this one differently from everyone else's.
+            val emoji = assertThrows(KinetoRuntimeException::class.java) {
+                player.setTrigger("machine-button", "tap 😀")
+            }
+            assertTrue(emoji.message, emoji.message!!.contains("tap 😀"))
+        }
+    }
+
+    @Test
+    fun pausingStopsTheTimeline() {
+        sounds().use { player ->
+            assertTrue(player.isPlaying)
+            player.pause()
+            assertFalse(player.isPlaying)
         }
     }
 

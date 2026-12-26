@@ -1,4 +1,4 @@
-//! The runtime half of the parity guardrail (issue #111).
+//! The runtime half of the parity guardrail.
 //!
 //! The editor half is `lib/src/data/runtime_capabilities.dart`, where adding a
 //! capability is a *compile* error until someone classifies it. FlatBuffers

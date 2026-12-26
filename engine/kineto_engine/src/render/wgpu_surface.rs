@@ -48,7 +48,7 @@ impl From<crate::format::InvalidFlatbuffer> for WgpuSurfaceError {
 /// `BufferUsages::INDIRECT`. Without `INDIRECT_EXECUTION` wgpu reports a
 /// validation error at that point, and the default error handler turns it into
 /// a panic inside an `extern "C"` frame — an abort that takes the host app with
-/// it (issue #237, the iOS Simulator's Metal device).
+/// it (the iOS Simulator's Metal device).
 ///
 /// Checked up front, against what the adapter reports, rather than caught
 /// afterwards: a panic across the FFI boundary cannot be recovered, and
@@ -92,8 +92,8 @@ impl From<vello::Error> for WgpuSurfaceError {
 /// A surface Kineto owns end to end: its own target texture and blitter, on a
 /// [`Gpu`] it shares with the other surfaces of the process.
 ///
-/// Deliberately *not* `vello::util::RenderSurface` plus `RenderContext`
-/// (issue #111). Vello's `RenderContext::device()` requests a device with
+/// Deliberately *not* `vello::util::RenderSurface` plus `RenderContext`.
+/// Vello's `RenderContext::device()` requests a device with
 /// `wgpu::Limits::default()`, which an iPad cannot satisfy — on an M1 iPad
 /// Pro it fails with:
 ///
@@ -507,7 +507,7 @@ impl<'window> WgpuRenderSurface<'window> {
         };
 
         // Fit the document to the drawable instead of drawing it 1:1 in the
-        // corner (issue #111 parity audit §5.10).
+        // corner.
         let scene = build_vello_scene_fitted(
             render_scene,
             Some((size.width as f64, size.height as f64)),
@@ -586,7 +586,7 @@ impl<'window> WgpuRenderSurface<'window> {
 /// `NoCompatibleDevice` on its own says nothing a host can act on — it reads
 /// the same whether the backend was compiled out, the surface is bogus, or
 /// the device genuinely has no GPU. On an iPad the answer matters, so the
-/// adapters are enumerated and described (issue #111 device QA).
+/// adapters are enumerated and described.
 async fn describe_adapters(instance: &vello::wgpu::Instance) -> String {
     let adapters = instance
         .enumerate_adapters(vello::wgpu::Backends::all())

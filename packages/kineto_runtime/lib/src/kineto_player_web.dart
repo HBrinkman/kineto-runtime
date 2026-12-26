@@ -1,313 +1,176 @@
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 
-import 'kineto_player_base.dart';
+import 'kineto_player.dart';
 import 'kineto_web_codec.dart';
-import 'native_view_web.dart';
 import 'web_runtime_bridge.dart' as web_bridge;
 
-export 'kineto_player_base.dart';
+Future<KinetoPlayer> loadAsset(String assetKey) async {
+  final data = await rootBundle.load(assetKey);
+  return WebKinetoPlayer._(
+    await web_bridge.createWasmPlayer(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    ),
+    assetKey,
+  );
+}
 
-final class KinetoPlayer {
-  KinetoPlayer._(this._bytes, {this.assetName, Object? wasmPlayer})
-      : _wasmPlayer = wasmPlayer;
+Future<KinetoPlayer> loadBytesAsync(Uint8List bytes) async =>
+    WebKinetoPlayer._(await web_bridge.createWasmPlayer(bytes), null);
 
-  Uint8List? _bytes;
-  Object? _wasmPlayer;
-  double _currentTime = 0;
-
-  final String? assetName;
-
-  static Future<KinetoPlayer> loadAsset(String assetKey) async {
-    final data = await rootBundle.load(assetKey);
-    final bytes =
-        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    return KinetoPlayer._(
-      bytes,
-      assetName: assetKey,
-      wasmPlayer: await web_bridge.createWasmPlayer(bytes),
-    );
-  }
-
-  static KinetoPlayer loadBytes(Uint8List bytes) =>
-      KinetoPlayer._(Uint8List.fromList(bytes));
-
-  static Future<KinetoPlayer> loadBytesAsync(Uint8List bytes) async {
-    final copiedBytes = Uint8List.fromList(bytes);
-    return KinetoPlayer._(
-      copiedBytes,
-      wasmPlayer: await web_bridge.createWasmPlayer(copiedBytes),
-    );
-  }
-
-  bool get isDisposed => _bytes == null;
-
-  int get nativeHandleAddress {
-    throw const KinetoRuntimeException(
+KinetoPlayer loadBytes(Uint8List bytes) => throw const KinetoRuntimeException(
       KinetoStatus.unsupported,
-      'Web runtime uses wasm handles; JS glue is not packaged yet.',
+      'On web the engine is fetched first: use loadBytesAsync.',
     );
-  }
 
-  void advance(double deltaSeconds) {
-    _checkOpen();
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer != null) {
-      web_bridge.advanceWasmPlayer(wasmPlayer, deltaSeconds);
-    }
-    _currentTime += deltaSeconds < 0 ? 0 : deltaSeconds;
-  }
+/// [KinetoPlayer] on the engine compiled to wasm.
+final class WebKinetoPlayer extends KinetoPlayer {
+  WebKinetoPlayer._(this._wasmPlayer, this._assetName);
 
-  void setBool(String stateMachineId, String inputName, bool value) {
-    _checkOpen();
-    final wasmPlayer = _checkedWasmPlayer();
-    web_bridge.setWasmBool(
-      wasmPlayer,
-      stateMachineId,
-      inputName,
-      value,
-    );
-  }
+  Object? _wasmPlayer;
+  final String? _assetName;
 
-  void setNumber(String stateMachineId, String inputName, double value) {
-    _checkOpen();
-    final wasmPlayer = _checkedWasmPlayer();
-    web_bridge.setWasmNumber(
-      wasmPlayer,
-      stateMachineId,
-      inputName,
-      value,
-    );
-  }
+  @override
+  bool get isDisposed => _wasmPlayer == null;
 
-  int pointerEvent(KinetoPointerEvent event, double x, double y) {
-    _checkOpen();
-    return web_bridge.wasmPointerEvent(_checkedWasmPlayer(), event.name, x, y);
-  }
+  @override
+  void advance(double deltaSeconds) =>
+      _call('advance', [deltaSeconds], KinetoStatus.advanceFailed);
 
-  void setTrigger(String stateMachineId, String inputName) {
-    _checkOpen();
-    final wasmPlayer = _checkedWasmPlayer();
-    web_bridge.setWasmTrigger(
-      wasmPlayer,
-      stateMachineId,
-      inputName,
-    );
-  }
+  @override
+  void play() => _call('play');
 
-  String? getActiveState(String stateMachineId) {
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer == null) return null;
-    return web_bridge.getWasmActiveState(wasmPlayer, stateMachineId);
-  }
+  @override
+  void pause() => _call('pause');
 
-  String? getActiveTransition(String stateMachineId) {
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer == null) return null;
-    return web_bridge.getWasmActiveTransition(wasmPlayer, stateMachineId);
-  }
+  @override
+  bool get isPlaying => _call('isPlaying') == true;
 
-  double getTransitionProgress(String stateMachineId) {
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer == null) return 0;
-    return web_bridge.getWasmTransitionProgress(wasmPlayer, stateMachineId);
-  }
+  @override
+  void selectAnimation(String animationId) =>
+      _call('selectAnimation', [animationId]);
 
-  RuntimeTapTarget? hitTestDocumentPoint(Offset position) {
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer == null) return null;
-    final nodeId = web_bridge.hitTestWasmDocumentPoint(
-      wasmPlayer,
-      position.dx,
-      position.dy,
-    );
-    return nodeId == null ? null : RuntimeTapTarget(nodeId: nodeId);
-  }
+  @override
+  void setBool(String stateMachineId, String inputName, bool value) =>
+      _call('setBool', [stateMachineId, inputName, value]);
 
-  RuntimeTapTarget? hitTestViewportPoint(Offset position, Size viewportSize) {
-    if (_wasmPlayer == null || viewportSize.isEmpty) return null;
-    return hitTestDocumentPoint(documentPoint(position, viewportSize));
-  }
+  @override
+  void setNumber(String stateMachineId, String inputName, double value) =>
+      _call('setNumber', [stateMachineId, inputName, value]);
 
-  void renderToCanvas(String canvasId) {
-    _checkOpen();
-    final wasmPlayer = _checkedWasmPlayer();
-    web_bridge.renderWasmToCanvas(wasmPlayer, canvasId);
-  }
+  @override
+  void setTrigger(String stateMachineId, String inputName) =>
+      _call('setTrigger', [stateMachineId, inputName]);
 
-  /// Draws into [canvas], an `HTMLCanvasElement`, when the wasm exports
-  /// `renderToCanvasElement`; otherwise by its id, which it must then carry.
-  /// Web only: what [KinetoPlayerView] renders with.
-  void renderToCanvasElement(Object canvas, String canvasId) {
-    _checkOpen();
-    final wasmPlayer = _checkedWasmPlayer();
-    if (_method('renderToCanvasElement') != null) {
-      web_bridge.renderWasmToCanvasElement(wasmPlayer, canvas);
-    } else {
-      web_bridge.renderWasmToCanvas(wasmPlayer, canvasId);
-    }
-  }
+  @override
+  String? getActiveState(String stateMachineId) =>
+      _call('activeState', [stateMachineId]) as String?;
 
-  KinetoRuntimeDiagnostics diagnostics({
-    String? assetName,
-    String? lastError,
-  }) =>
-      KinetoRuntimeDiagnostics(
-        platform: 'web',
-        renderer: _wasmPlayer == null
-            ? 'Web wasm assets packaged; bridge not ready'
-            : 'Web wasm-bindgen runtime, Canvas2D renderer',
-        isDisposed: isDisposed,
-        assetName: assetName ?? this.assetName,
-        nativeHandleAddress: null,
-        lastError: lastError,
-      );
+  @override
+  String? getActiveTransition(String stateMachineId) =>
+      _call('activeTransition', [stateMachineId]) as String?;
 
-  double get debugCurrentTime => _currentTime;
+  @override
+  double getTransitionProgress(String stateMachineId) =>
+      (_call('transitionProgress', [stateMachineId]) as num).toDouble();
 
-  int? get debugByteLength => _bytes?.length;
-
-  Widget asWidget({Key? key, bool autoplay = true}) =>
-      KinetoPlayerView(key: key, player: this, autoplay: autoplay);
-
-  void dispose() {
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer != null) {
-      web_bridge.disposeWasmPlayer(wasmPlayer);
-    }
-    _wasmPlayer = null;
-    _bytes = null;
-  }
-
-  /// Platform views own a player reference on iOS and Android only; the web
-  /// view draws through the same wasm object this player holds.
-  int retainForView() => throw const KinetoRuntimeException(
-        KinetoStatus.unsupported,
-        'Web views share the wasm player; there is nothing to retain.',
-      );
-
-  // Everything below is answered by the wasm when the packaged pkg exports it,
-  // and throws an [UnsupportedError] naming the missing export when it does not
-  // (see `kinetoWasmMethods`). The pkg is rebuilt separately from this package.
-
-  /// A drag, or a mouse hovering: fires Pointer Enter/Exit as the pointer
-  /// crosses a subject's edge. Send [KinetoPointerEvent.exit] through
-  /// [pointerEvent] when a touch lifts or the pointer leaves the view.
-  void pointerMoved(double x, double y) {
-    _call('pointerMoved', [x, y]);
-  }
-
-  /// Starts the active clip. The timeline, and its audio, only move while
-  /// playing.
-  void play() {
-    _call('play');
-  }
-
-  /// Pauses playback, leaving the playhead where it is.
-  void pause() {
-    _call('pause');
-  }
-
-  /// Makes [animationId] the active clip, rewound to its start.
-  void selectAnimation(String animationId) {
-    _call('selectAnimation', [animationId]);
-  }
-
+  @override
   List<KinetoMachineInfo> stateMachines() =>
       decodeWasmStateMachines(_call('stateMachines'));
 
-  /// One machine's inputs. Empty when nothing carries [machineId].
+  @override
   List<KinetoInputInfo> inputs(String machineId) =>
-      decodeWasmInputs(_call('inputs', [machineId]));
+      decodeWasmInputs(_call('machineInputs', [machineId]));
 
-  List<KinetoClipInfo> clips() => decodeWasmClips(_call('clips'));
+  @override
+  List<KinetoClipInfo> clips() => decodeWasmClips(_call('animations'));
 
-  /// Every audio file this document needs.
-  List<KinetoAudioAssetInfo> audioAssets() =>
-      decodeWasmAudioAssets(_call('audioAssets'));
+  @override
+  int pointerEvent(KinetoPointerEvent event, double x, double y) =>
+      (_call('pointerEvent', [event.name, x, y]) as num).toInt();
 
-  /// The timeline audio that should be sounding. Poll it after [advance].
-  List<KinetoActiveAudioClip> activeAudioClips() =>
-      decodeWasmActiveAudioClips(_call('activeAudioClips'));
+  @override
+  int pointerMoved(double x, double y) =>
+      (_call('pointerMoved', [x, y]) as num).toInt();
 
-  /// Every sound the document names, so a firing can be mapped to the app's
-  /// own audio.
-  List<KinetoAudioEvent> audioEvents() =>
-      decodeWasmAudioEvents(_call('audioEvents'));
-
-  /// The sounds fired since the last call, in order. Draining and never
-  /// de-duplicated. A [KinetoPlayerView] given `sounds` drains them itself.
-  List<String> takeFiredAudioEvents() =>
-      decodeWasmStrings(_call('takeFiredAudioEvents'));
-
-  /// A point on a view of [viewSize], in document space: the wasm undoes the
-  /// fit and camera it renders with. Logical or canvas pixels both work, as
-  /// long as [position] and [viewSize] use the same unit.
+  @override
   Offset documentPoint(Offset position, Size viewSize) => decodeWasmPoint(
         _call(
           'documentPoint',
-          [position.dx, position.dy, viewSize.width, viewSize.height],
+          [viewSize.width, viewSize.height, position.dx, position.dy],
         ),
       );
 
-  /// One evaluated scalar of the current frame, or null when it carries none.
+  @override
+  RuntimeTapTarget? hitTestDocumentPoint(Offset position) =>
+      switch (_call('hitTestDocumentPoint', [position.dx, position.dy])) {
+        final String nodeId => RuntimeTapTarget(nodeId: nodeId),
+        _ => null,
+      };
+
+  @override
+  List<KinetoAudioAssetInfo> audioAssets() =>
+      decodeWasmAudioAssets(_call('audioAssets'));
+
+  @override
+  List<KinetoAudioEvent> audioEvents() =>
+      decodeWasmAudioEvents(_call('audioEvents'));
+
+  @override
+  List<String> takeFiredAudioEvents() =>
+      decodeWasmStrings(_call('takeFiredAudioEvents'));
+
+  @override
+  List<KinetoActiveAudioClip> activeAudioClips() =>
+      decodeWasmActiveAudioClips(_call('activeAudioClips'));
+
+  @override
+  List<int> backgroundColor() => decodeWasmRgba(_call('backgroundColor'));
+
+  @override
   double? overrideScalar(String nodeId, String key) =>
       switch (_call('overrideScalar', [nodeId, key])) {
         final num value => value.toDouble(),
         _ => null,
       };
 
-  /// The document's background as straight `[r, g, b, a]`, 0-255. All zero
-  /// when it has none.
-  List<int> backgroundColor() => decodeWasmRgba(_call('backgroundColor'));
+  /// Draws the current frame into [canvas], an `HTMLCanvasElement`.
+  void renderToCanvasElement(Object canvas) =>
+      _call('renderToCanvasElement', [canvas], KinetoStatus.renderFailed);
 
-  /// Whether the loaded wasm answers [capability], a key of
-  /// `kinetoWasmMethods` such as `pointerMoved` or `play`.
-  bool supportsCapability(String capability) =>
-      _wasmPlayer != null && _method(capability) != null;
-
-  final Map<String, String?> _methods = {};
-
-  String? _method(String capability) {
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer == null) return null;
-    return _methods.putIfAbsent(
-      capability,
-      () => resolveKinetoWasmMethod(
-        capability,
-        (name) => web_bridge.wasmHasMethod(wasmPlayer, name),
-      ),
+  @override
+  KinetoRuntimeDiagnostics diagnostics({
+    String? assetName,
+    String? lastError,
+  }) {
+    final engineError = isDisposed ? '' : _call('lastError') as String;
+    return KinetoRuntimeDiagnostics(
+      platform: 'web',
+      renderer: 'WebAssembly, drawing on a 2D canvas',
+      isDisposed: isDisposed,
+      assetName: assetName ?? _assetName,
+      lastError: lastError ?? (engineError.isEmpty ? null : engineError),
     );
   }
 
-  Object? _call(String capability, [List<Object?> args = const []]) {
-    _checkOpen();
-    final wasmPlayer = _checkedWasmPlayer();
-    final name = _method(capability);
-    if (name == null) throw kinetoWebUnsupported(capability);
-    try {
-      return web_bridge.callWasm(wasmPlayer, name, args);
-    } on Object catch (error) {
-      if (error is UnsupportedError) rethrow;
-      throw KinetoRuntimeException(KinetoStatus.invalidArgument, '$error');
-    }
+  @override
+  void dispose() {
+    final wasmPlayer = _wasmPlayer;
+    _wasmPlayer = null;
+    if (wasmPlayer != null) web_bridge.callWasm(wasmPlayer, 'free');
   }
 
-  void _checkOpen() {
-    if (isDisposed) {
+  Object? _call(
+    String name, [
+    List<Object?> args = const [],
+    KinetoStatus failure = KinetoStatus.invalidArgument,
+  ]) {
+    final wasmPlayer = _wasmPlayer;
+    if (wasmPlayer == null) {
       throw const KinetoRuntimeException(
         KinetoStatus.nullPointer,
         'KinetoPlayer has been disposed',
       );
     }
-  }
-
-  Object _checkedWasmPlayer() {
-    final wasmPlayer = _wasmPlayer;
-    if (wasmPlayer != null) return wasmPlayer;
-    throw const KinetoRuntimeException(
-      KinetoStatus.unsupported,
-      'Web runtime bridge is not ready.',
-    );
+    return web_bridge.callWasm(wasmPlayer, name, args, failure);
   }
 }

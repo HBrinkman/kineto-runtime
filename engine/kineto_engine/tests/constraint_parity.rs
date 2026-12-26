@@ -1,4 +1,4 @@
-//! Cross-runtime constraint parity (issue #111).
+//! Cross-runtime constraint parity.
 //!
 //! The editor solves constraints — an iris that follows the target a timeline
 //! animates — and writes the resulting node transforms into

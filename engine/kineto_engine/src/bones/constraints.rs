@@ -1,4 +1,4 @@
-//! Constraints that drive artwork from something else (issue #111).
+//! Constraints that drive artwork from something else.
 //!
 //! An iris that follows a target, a limb that aims at a hand. The thing that
 //! moves is `constrained_id`; what it follows is `source_id`, which may be a
@@ -158,7 +158,7 @@ pub fn solve_shape_constraints_with_bones(
         // happened about the shape's centre — so changing either walks the
         // centre away from where the constraint put it. Measure where the
         // candidate actually lands and slide it back, exactly as the editor
-        // does (`shape_constraints.dart:140-155`, issue #79 feedback "Scale
+        // does (`shape_constraints.dart:140-155`, feedback "Scale
         // does not behave correctly"). Without this the runtime and the editor
         // disagree by a translation whenever a Copy constraint touches
         // rotation or scale.
@@ -216,7 +216,7 @@ fn run_constraints(
 
         // Strength and offset are animatable. They used to export as
         // BoneRotation, so animating a constraint's strength rotated a bone
-        // instead (issue #111). Keyed by the *constrained* object, which is
+        // instead. Keyed by the *constrained* object, which is
         // the subject the editor's timeline puts the track on.
         let constraint_overrides = overrides.get(&id);
         let strength = constraint_overrides
@@ -940,8 +940,8 @@ fn node_world_centre(node: &format::Node<'_>, affine: Affine) -> Option<(f64, f6
 /// The node's own bounds, in its own space.
 ///
 /// A constraint pointed at a path used to find no size at all, so the node was
-/// never even seeded and the constraint silently did nothing (issue #111
-/// parity audit §5.8). Paths and compound paths now measure their anchors.
+/// never even seeded and the constraint silently did nothing.
+/// Paths and compound paths now measure their anchors.
 fn node_size(node: &format::Node<'_>) -> Option<(f64, f64)> {
     let (min_x, min_y, max_x, max_y) = node_bounds(node)?;
     Some((max_x - min_x, max_y - min_y))
