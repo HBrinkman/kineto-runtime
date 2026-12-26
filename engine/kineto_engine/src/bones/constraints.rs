@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use crate::bones::fk_solver::Matrix4;
+use crate::bones::fk_solver::{hold, Matrix4};
 use crate::bones::RuntimePathPoint;
 use crate::format;
 use crate::render::{RenderPathContour, RenderPathPoint};
@@ -383,7 +383,8 @@ fn apply_distance(
             _ => distance.max(ring),
         }
     } else {
-        distance.clamp(
+        hold(
+            distance,
             constraint.min_distance() as f64,
             constraint.max_distance() as f64,
         )
@@ -407,24 +408,42 @@ fn apply_distance(
 /// Mirrors `_topoSort` in `constraint_solver.dart:546`, bubble sort included:
 /// the two have to agree on the order for a chain to pose the same, and a
 /// cleverer sort could disagree on a cycle. The pass count is bounded so a
-/// cycle terminates instead of spinning.
+/// cycle terminates instead of spinning, and past [`MAX_SORT_STEPS`] a cycle
+/// gets fewer passes than in the editor: this runs every frame.
 fn topo_sorted<'a>(constraints: Vec<format::Constraint<'a>>) -> Vec<format::Constraint<'a>> {
-    let mut sorted = constraints;
-    let limit = sorted.len().saturating_mul(sorted.len());
+    let count = constraints.len();
+    // Ids as numbers, so a pass compares integers and not strings.
+    let mut numbers: HashMap<&str, usize> = HashMap::new();
+    let mut number = |id: &'a str| {
+        let next = numbers.len();
+        *numbers.entry(id).or_insert(next)
+    };
+    let mut sorted: Vec<(usize, usize, format::Constraint<'a>)> = constraints
+        .into_iter()
+        .map(|c| (number(c.source_id()), number(c.constrained_id()), c))
+        .collect();
+    // A chain without a cycle is in order after at most one pass per link.
+    let limit = count
+        .saturating_mul(count)
+        .min((MAX_SORT_STEPS / count.max(1)).max(count + 1));
     let mut passes = 0;
     let mut swapped = true;
     while swapped && passes < limit {
         swapped = false;
         passes += 1;
         for i in 0..sorted.len().saturating_sub(1) {
-            if sorted[i].source_id() == sorted[i + 1].constrained_id() {
+            if sorted[i].0 == sorted[i + 1].1 {
                 sorted.swap(i, i + 1);
                 swapped = true;
             }
         }
     }
-    sorted
+    sorted.into_iter().map(|(_, _, constraint)| constraint).collect()
 }
+
+/// Comparisons one sort may take. Reached only by a cycle of over a hundred
+/// constraints, or by thousands of constraints.
+const MAX_SORT_STEPS: usize = 1_000_000;
 
 fn apply_copy(
     constraint: format::Constraint<'_>,

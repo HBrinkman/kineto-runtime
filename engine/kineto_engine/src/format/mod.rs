@@ -13,7 +13,58 @@ pub use generated::kineto::{
     TransitionCondition, TransitionConditionKind, DOCUMENT_IDENTIFIER,
 };
 
+mod validate;
+pub use validate::validate;
+
+/// Why a `.kvk` cannot be played.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadError {
+    /// The bytes are not a well-formed `.kvk`.
+    Malformed(InvalidFlatbuffer),
+    /// The file is well-formed but asks for something no document can mean,
+    /// such as a bone that is its own ancestor.
+    Invalid(String),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed(error) => write!(f, "not a valid .kvk file: {error}"),
+            Self::Invalid(reason) => write!(f, "damaged .kvk file: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<InvalidFlatbuffer> for LoadError {
+    fn from(error: InvalidFlatbuffer) -> Self {
+        Self::Malformed(error)
+    }
+}
+
 /// Parse `.kvk` bytes into a `Document`. Zero-copy — caller owns the byte slice.
+///
+/// Checks the structure only, so every access is in bounds. What the values
+/// mean is checked by [`validate`], which [`crate::player::KinetoPlayer::load`]
+/// runs as well.
 pub fn load(bytes: &[u8]) -> Result<Document<'_>, InvalidFlatbuffer> {
-    root_as_document(bytes)
+    // FlatBuffers lets many places share one table, so a small file can
+    // describe a huge document. The exporter shares only small pieces, which
+    // keeps a real file well inside a multiple of its own size.
+    let options = flatbuffers::VerifierOptions {
+        max_apparent_size: bytes.len().saturating_mul(32).saturating_add(1 << 20),
+        ..Default::default()
+    };
+    generated::kineto::root_as_document_with_opts(&options, bytes)
+}
+
+/// `bytes` that [`load`] has accepted before, as a `Document`, without paying
+/// for the check again.
+///
+/// # Safety
+///
+/// `load` must have returned `Ok` for exactly these bytes.
+pub(crate) unsafe fn reopen(bytes: &[u8]) -> Document<'_> {
+    unsafe { generated::kineto::root_as_document_unchecked(bytes) }
 }

@@ -51,6 +51,26 @@ frame against an editor-generated table) and the `pose_*` / `scene_swap_*`
 entries in `runtimes/parity/runtime_fixtures.json` (wasm in Node; Android and
 Flutter runners read the same table but were not run here).
 
+## Damaged and hostile files
+
+A `.kvk` may come from an untrusted source. Loading fails, on every platform,
+for a file no document can mean: cycles in bones or groups, numbers that are not
+finite, limits the wrong way round, groups nested more than 64 deep, masks that
+would cost more than 200,000 draws, images over 16,384 pixels a side or 256 MB
+decoded (1 GB for all image nodes together), and fonts whose layout tables
+overlap. While playing, a node past 10 million units is not drawn and a dash
+pattern too fine to draw becomes a solid line.
+
+An internal error stops the player that hit it, not the app: the C ABI returns a
+failure status and keeps the reason in `kineto_last_error_message`; the web
+wrappers throw an `Error`. Running out of memory or stack cannot be caught.
+
+A player takes one call at a time. The Swift and Kotlin players lock for the
+app; on the C ABI the host does that itself.
+
+Evidence: `engine/kineto_engine/tests/untrusted_files.rs` and `mutated_files.rs`
+(fixtures damaged at random; set `KINETO_MUTATIONS` for a longer run).
+
 ## Known limits
 
 - Audio: a `.kvk` carries no audio bytes, so the app ships the files. The Swift

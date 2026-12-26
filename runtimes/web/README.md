@@ -27,6 +27,7 @@ blend modes, shadows, blur, soft masks, group layers. Not published to npm
 ```bash
 scripts/build_runtime_web.sh        # from the repo root
 cd runtimes/web && npm install && npm run test:parity
+npm run test:errors                 # an engine error stays inside its player
 npm run test:pixels                 # headless Chromium pixel check
 ```
 

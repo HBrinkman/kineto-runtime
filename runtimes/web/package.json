@@ -12,6 +12,7 @@
   "scripts": {
     "build:wasm": "../../scripts/build_runtime_web.sh",
     "test:parity": "node ../parity/run_wasm_parity.mjs",
+    "test:errors": "node ../parity/run_web_errors.mjs",
     "test:opacity": "node ../parity/run_web_opacity.mjs",
     "test:ik-carrier": "node ../parity/run_web_ik_carrier.mjs",
     "test:pixels": "node ../parity/run_web_pixels.mjs",

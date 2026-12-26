@@ -178,19 +178,6 @@ pub struct RenderCommand {
     /// fills, inner shadows and stroke — and not its drop shadows, which the
     /// editor draws outside the blur layer.
     pub blur: Option<f64>,
-    /// The mask that clips this command, if an enclosing group has one.
-    ///
-    /// `GroupNode.maskChildId` had no schema field until issue #111, so masked
-    /// artwork exported and drew unmasked. Carried per command rather than by
-    /// nesting the scene, because `RenderScene` is a flat list that two
-    /// backends already walk; a backend clips, draws and unclips around each
-    /// command it sees one on.
-    ///
-    /// This is the nearest mask's *outline* only — a hard geometric clip. The
-    /// vello backend ignores it and masks softly through
-    /// [`RenderLayerKind::Mask`] in [`RenderCommand::layers`]; it stays for
-    /// the web preview and the hit test.
-    pub clip: Option<RenderClip>,
     /// The group layers this command sits in, outermost first. See
     /// [`RenderLayer`] and [`layer_ops`].
     pub layers: Vec<RenderLayer>,
@@ -263,15 +250,6 @@ pub struct RenderShadow {
     /// standard deviation, matching `frame_renderer.dart:653`.
     pub blur: f64,
     pub spread: f64,
-}
-
-/// A mask shape, already positioned in the same space as the command it clips.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RenderClip {
-    pub node_id: String,
-    pub shape: RenderShape,
-    pub parent: Affine,
-    pub transform: RenderTransform,
 }
 
 /// How an area is painted.
@@ -672,6 +650,7 @@ fn build_scene(
     let world =
         crate::hierarchy::world_affines_attached(&document, &frame.node_overrides, &attached);
     let mut commands = Vec::new();
+    let mut dash_budget = MAX_FRAME_DASHES;
 
     // A node's own visibility and opacity are not the whole story: a group
     // hides and fades what is inside it. Groups emit no draw command of their
@@ -833,14 +812,13 @@ fn build_scene(
             }),
             _ => None,
         };
-        if let Some(mut command) = command {
+        if let Some(mut command) = command.filter(is_drawable) {
+            limit_dashes(&mut command, &mut dash_budget);
             command.opacity = effective_opacity;
             command.layers = group_layers(node.id(), &parents, &nodes_by_id, &masks, frame);
             commands.push(command);
         }
     }
-
-    attach_clip_masks(&document, &mut commands);
 
     // The author's z-order. The runtime drew in document order and could not
     // re-sort, so a node sent forward or back in the editor did not move on
@@ -870,14 +848,7 @@ fn build_scene(
     // the editor's `dstIn` against an empty layer does. The hit scene has no
     // use for it.
     let render_masks = if mode == SceneMode::Draw {
-        masks
-            .iter()
-            .map(|mask| RenderMask {
-                group_id: mask.group_id.to_owned(),
-                mask_node_id: mask.mask_id.to_owned(),
-                commands: mask_commands(mask, &commands, &parents, &nodes_by_id, &masks, frame),
-            })
-            .collect()
+        mask_artwork(&masks, &commands, &parents, &nodes_by_id, frame)
     } else {
         Vec::new()
     };
@@ -895,20 +866,150 @@ fn build_scene(
     }
 }
 
+/// The largest coordinate, size or scale the renderers are given. Far past
+/// any artboard, and far inside what curve code can still measure.
+const MAX_EXTENT: f64 = 1e7;
+/// Dashes one stroke, and all strokes of a frame, may be cut into.
+const MAX_STROKE_DASHES: f64 = 50_000.0;
+const MAX_FRAME_DASHES: f64 = 250_000.0;
+
+/// Whether every number that places or sizes `command` is one the renderers
+/// can work with. Animation can carry a value past what any file check sees,
+/// and curve code does not finish on infinity, so such a node is not drawn.
+fn is_drawable(command: &RenderCommand) -> bool {
+    let within = |value: f64| value.abs() <= MAX_EXTENT;
+    let t = &command.transform;
+    let placed = command.parent.iter().all(|value| within(*value))
+        && [
+            t.x, t.y, t.rotation, t.scale_x, t.scale_y, t.anchor_x, t.anchor_y, t.skew_x, t.skew_y,
+        ]
+        .into_iter()
+        .all(within);
+    let shaped = match &command.shape {
+        RenderShape::Rectangle {
+            width,
+            height,
+            corner_radius,
+        } => within(*width) && within(*height) && corner_radius.is_finite(),
+        RenderShape::Ellipse { width, height } | RenderShape::Image { width, height, .. } => {
+            within(*width) && within(*height)
+        }
+        RenderShape::Path { contours, .. } => contours.iter().all(|contour| {
+            contour.points.iter().all(|p| {
+                [
+                    p.anchor_x,
+                    p.anchor_y,
+                    p.in_handle_x,
+                    p.in_handle_y,
+                    p.out_handle_x,
+                    p.out_handle_y,
+                ]
+                .into_iter()
+                .all(within)
+            })
+        }),
+        RenderShape::Text {
+            font_size, glyphs, ..
+        } => {
+            within(*font_size)
+                && glyphs
+                    .iter()
+                    .all(|glyph| within(glyph.x) && within(glyph.y) && within(glyph.rotation))
+        }
+    };
+    let stroked = command.stroke.as_ref().is_none_or(|stroke| {
+        within(stroke.width) && stroke.miter_limit.is_finite() && within(stroke.dash_offset)
+    });
+    let effects = command
+        .shadows
+        .iter()
+        .chain(&command.inner_shadows)
+        .all(|s| within(s.offset_x) && within(s.offset_y) && within(s.blur) && within(s.spread))
+        && command.blur.is_none_or(within);
+    let painted = command.fills.iter().all(|fill| match fill {
+        RenderPaint::Solid(_) => true,
+        RenderPaint::LinearGradient { from, to, .. } => {
+            [from.0, from.1, to.0, to.1].into_iter().all(within)
+        }
+        RenderPaint::RadialGradient {
+            center,
+            focal,
+            radius,
+            ..
+        } => [center.0, center.1, focal.0, focal.1, *radius]
+            .into_iter()
+            .all(within),
+    });
+    placed && shaped && stroked && effects && painted
+}
+
+/// Draws a dashed stroke solid when its pattern means nothing (a negative
+/// length, or no length at all) or cuts the outline into more pieces than a
+/// frame can hold. Dashes that fine are far below a pixel.
+fn limit_dashes(command: &mut RenderCommand, budget: &mut f64) {
+    let Some(stroke) = &mut command.stroke else {
+        return;
+    };
+    if stroke.dash_array.is_empty() {
+        return;
+    }
+    let period: f64 = stroke.dash_array.iter().sum();
+    let meaningful = stroke.dash_array.iter().all(|dash| *dash >= 0.0) && period > 0.0;
+    // Never shorter than the outline: the sides of its box, or for a path the
+    // legs of its control polygon.
+    let length = match &command.shape {
+        RenderShape::Rectangle { width, height, .. }
+        | RenderShape::Ellipse { width, height }
+        | RenderShape::Image { width, height, .. } => 2.0 * (width.abs() + height.abs()),
+        RenderShape::Path { contours, .. } => {
+            let leg = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+            path_segments(contours)
+                .iter()
+                .map(|contour| {
+                    let sides: f64 = contour
+                        .segments
+                        .iter()
+                        .map(|s| {
+                            leg(s.start, s.control1) + leg(s.control1, s.control2) + leg(s.control2, s.end)
+                        })
+                        .sum();
+                    // A closed contour of two points still closes with a line.
+                    let ends = contour.segments.first().zip(contour.segments.last());
+                    sides + ends.map_or(0.0, |(first, last)| leg(last.end, first.start))
+                })
+                .sum()
+        }
+        RenderShape::Text { .. } => 0.0,
+    };
+    let dashes = length / period * stroke.dash_array.len() as f64;
+    if meaningful && dashes <= MAX_STROKE_DASHES && dashes <= *budget {
+        *budget -= dashes;
+    } else {
+        stroke.dash_array.clear();
+    }
+}
+
 /// A group whose clipping mask is live.
 struct EffectiveMask<'a> {
     group_id: &'a str,
     mask_id: &'a str,
 }
 
+/// Every live mask, and where each group's is in the list.
+struct EffectiveMasks<'a> {
+    list: Vec<EffectiveMask<'a>>,
+    by_group: HashMap<&'a str, usize>,
+}
+
 /// Every group with a live clipping mask, in document order; the position in
 /// the list is the mask's index in `RenderScene::masks`.
 ///
-/// The rule is `effectiveMaskChildId` (`document_helpers.dart:331`), the one
-/// [`attach_clip_masks`] uses too: the mask names a direct child and the
-/// group has something else to mask.
-fn effective_masks<'a>(document: &format::Document<'a>) -> Vec<EffectiveMask<'a>> {
-    document
+/// The rule is `effectiveMaskChildId` (`document_helpers.dart:331`): the mask
+/// names a direct child and the group has something else to mask. The mask
+/// node keeps drawing as well: that is what a creative-app clipping mask means
+/// and what `frame_renderer.dart:474-483` does.
+fn effective_masks<'a>(document: &format::Document<'a>) -> EffectiveMasks<'a> {
+    let list: Vec<EffectiveMask<'a>> = document
         .nodes()
         .unwrap_or_default()
         .iter()
@@ -923,7 +1024,14 @@ fn effective_masks<'a>(document: &format::Document<'a>) -> Vec<EffectiveMask<'a>
                 },
             )
         })
-        .collect()
+        .collect();
+    let by_group = list
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, mask)| (mask.group_id, index))
+        .collect();
+    EffectiveMasks { list, by_group }
 }
 
 /// The layers every group above `node_id` opens, outermost first.
@@ -935,7 +1043,7 @@ fn group_layers(
     node_id: &str,
     parents: &HashMap<String, String>,
     nodes: &HashMap<&str, format::Node<'_>>,
-    masks: &[EffectiveMask<'_>],
+    masks: &EffectiveMasks<'_>,
     frame: &EvaluatedFrame,
 ) -> Vec<RenderLayer> {
     // (group, the child of it this node descends through), innermost first.
@@ -973,8 +1081,8 @@ fn group_layers(
                 },
             });
         }
-        if let Some(index) = masks.iter().position(|mask| mask.group_id == group_id) {
-            if masks[index].mask_id != child {
+        if let Some(&index) = masks.by_group.get(group_id) {
+            if masks.list[index].mask_id != child {
                 layers.push(RenderLayer {
                     group_id: group_id.to_owned(),
                     kind: RenderLayerKind::Mask { mask: index },
@@ -985,43 +1093,59 @@ fn group_layers(
     layers
 }
 
-/// The commands that draw `mask`'s node — itself, or everything under it when
-/// it is a group — with the layers above the mask node stripped, so they are
-/// relative to the mask layer they are drawn into.
-fn mask_commands(
-    mask: &EffectiveMask<'_>,
+/// The artwork of every mask: the commands that draw its node — itself, or
+/// everything under it when it is a group — with the layers above the mask
+/// node stripped, so they are relative to the mask layer they are drawn into.
+fn mask_artwork(
+    masks: &EffectiveMasks<'_>,
     commands: &[RenderCommand],
     parents: &HashMap<String, String>,
     nodes: &HashMap<&str, format::Node<'_>>,
-    masks: &[EffectiveMask<'_>],
     frame: &EvaluatedFrame,
-) -> Vec<RenderCommand> {
-    let prefix = group_layers(mask.mask_id, parents, nodes, masks, frame).len();
-    let within_mask = |node_id: &str| {
-        let mut current = Some(node_id);
+) -> Vec<RenderMask> {
+    let mut artwork: Vec<RenderMask> = masks
+        .list
+        .iter()
+        .map(|mask| RenderMask {
+            group_id: mask.group_id.to_owned(),
+            mask_node_id: mask.mask_id.to_owned(),
+            commands: Vec::new(),
+        })
+        .collect();
+    if artwork.is_empty() {
+        return artwork;
+    }
+    // Mask node → every mask it is, with the layers above it.
+    let mut by_node: HashMap<&str, (usize, Vec<usize>)> = HashMap::new();
+    for (index, mask) in masks.list.iter().enumerate() {
+        by_node
+            .entry(mask.mask_id)
+            .or_insert_with(|| {
+                let above = group_layers(mask.mask_id, parents, nodes, masks, frame).len();
+                (above, Vec::new())
+            })
+            .1
+            .push(index);
+    }
+    for command in commands {
+        let mut current = Some(command.node_id.as_str());
         let mut guard = 0;
         while let Some(id) = current {
-            if id == mask.mask_id {
-                return true;
+            if let Some((above, indices)) = by_node.get(id) {
+                for index in indices {
+                    let mut command = command.clone();
+                    command.layers.drain(..(*above).min(command.layers.len()));
+                    artwork[*index].commands.push(command);
+                }
             }
             guard += 1;
             if guard > nodes.len() {
-                return false;
+                break; // a cycle, as in `group_layers`
             }
             current = parents.get(id).map(String::as_str);
         }
-        false
-    };
-    commands
-        .iter()
-        .filter(|command| within_mask(&command.node_id))
-        .map(|command| {
-            let mut command = command.clone();
-            command.layers.drain(..prefix.min(command.layers.len()));
-            command.clip = None;
-            command
-        })
-        .collect()
+    }
+    artwork
 }
 
 /// Maps a point on the drawable back into document space.
@@ -1229,104 +1353,6 @@ pub fn sorted_siblings<'a>(ids: Vec<&'a str>, frame: &EvaluatedFrame) -> Vec<&'a
     indexed.into_iter().map(|(_, id, _)| id).collect()
 }
 
-/// Clips each command to the mask of the nearest enclosing group that has one.
-///
-/// Runs as a second pass because a mask is a *sibling*: the command that
-/// describes it may not exist yet when the commands it clips are built.
-///
-/// The rule matches `effectiveMaskChildId` in `document_helpers.dart:245`: a
-/// mask counts only when it names a direct child and the group has something
-/// else to clip. A group whose only child is its mask paints that child as
-/// ordinary artwork instead of compositing itself away to nothing.
-///
-/// The mask node keeps drawing. That is what a creative-app clipping mask
-/// means and what `frame_renderer.dart:474-483` does — the base stays visible
-/// and its alpha clips the siblings above it.
-fn attach_clip_masks(document: &format::Document<'_>, commands: &mut [RenderCommand]) {
-    let groups: HashMap<&str, Group<'_>> = document
-        .nodes()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|node| node.component_as_group().map(|group| (node.id(), group)))
-        .collect();
-    let mut masked_by: HashMap<&str, &str> = HashMap::new();
-    for node in document.nodes().unwrap_or_default() {
-        let Some(group) = node.component_as_group() else {
-            continue;
-        };
-        let Some(mask_id) = group.mask_child_id() else {
-            continue;
-        };
-        let children = group.child_ids().unwrap_or_default();
-        if children.len() < 2 || !children.iter().any(|child| child == mask_id) {
-            continue;
-        }
-        // The mask does not clip itself. Everything else in the group is
-        // clipped, however deep: artwork usually sits in its own group inside
-        // the clip group (an iris inside the eye white's group), and a group
-        // draws nothing of its own, so clipping only direct children left
-        // nested artwork unmasked.
-        let mut pending: Vec<&str> = children
-            .iter()
-            .filter(|child| *child != mask_id)
-            .collect();
-        let mut seen: HashSet<&str> = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            // A nested clip group's own mask is nearer, so it wins.
-            if let Some(inner) = groups.get(id) {
-                if inner.mask_child_id().is_none() {
-                    pending.extend(inner.child_ids().unwrap_or_default().iter());
-                }
-                continue;
-            }
-            masked_by.insert(id, mask_id);
-        }
-    }
-    if masked_by.is_empty() {
-        return;
-    }
-
-    // A mask can only clip with a shape, so a group used as one produces no
-    // clip rather than an empty one that would erase everything.
-    let clips: HashMap<&str, RenderClip> = commands
-        .iter()
-        // Text has no assembled outline to clip with, so a text node named as
-        // a mask produces no clip — the content draws unmasked rather than
-        // being erased.
-        .filter(|command| !matches!(command.shape, RenderShape::Text { .. }))
-        .filter(|command| masked_by.values().any(|id| *id == command.node_id))
-        .map(|command| {
-            (
-                command.node_id.as_str(),
-                RenderClip {
-                    node_id: command.node_id.clone(),
-                    shape: command.shape.clone(),
-                    parent: command.parent,
-                    transform: command.transform,
-                },
-            )
-        })
-        .collect::<HashMap<_, _>>()
-        .into_iter()
-        .collect();
-
-    let resolved: Vec<Option<RenderClip>> = commands
-        .iter()
-        .map(|command| {
-            masked_by
-                .get(command.node_id.as_str())
-                .and_then(|mask_id| clips.get(mask_id))
-                .cloned()
-        })
-        .collect();
-    for (command, clip) in commands.iter_mut().zip(resolved) {
-        command.clip = clip;
-    }
-}
-
 /// The transform that fits a document of `canvas` size into a `surface` of
 /// pixels, and the offset that centres it.
 ///
@@ -1505,7 +1531,6 @@ fn text_command(
         });
 
     Some(RenderCommand {
-        clip: None,
         shadows: Vec::new(),
         inner_shadows: Vec::new(),
         blur: None,
@@ -1706,7 +1731,6 @@ fn hit_box_command(
     shape: RenderShape,
 ) -> RenderCommand {
     RenderCommand {
-        clip: None,
         shadows: Vec::new(),
         inner_shadows: Vec::new(),
         blur: None,
@@ -1734,7 +1758,6 @@ fn image_command(
     let (rgba, pixel_width, pixel_height) = decode_png(bytes.bytes())?;
 
     Some(RenderCommand {
-        clip: None,
         shadows: Vec::new(),
         inner_shadows: Vec::new(),
         blur: None,
@@ -1757,12 +1780,27 @@ fn image_command(
     })
 }
 
+/// The pixels of a 256 MB bitmap.
+const MAX_IMAGE_PIXELS: u64 = 1 << 26;
+
 /// Decodes a PNG to premultiplied RGBA8, which is what vello's image brush
 /// wants.
 fn decode_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let decoder = png::Decoder::new(bytes);
     let mut reader = decoder.read_info().ok()?;
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    // The size is the header's claim, which nothing has backed up yet. A
+    // document with a larger image does not load (`format::validate`).
+    let size = u64::from(reader.info().width) * u64::from(reader.info().height);
+    if size > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    // Anything but 8 bits per channel is left undrawn below.
+    if reader.output_color_type().1 != png::BitDepth::Eight {
+        return None;
+    }
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(reader.output_buffer_size()).ok()?;
+    buffer.resize(reader.output_buffer_size(), 0);
     let info = reader.next_frame(&mut buffer).ok()?;
     buffer.truncate(info.buffer_size());
 
@@ -1838,8 +1876,6 @@ fn shape_command(
 
     let effects = effects_from(shape.effects(), opacity);
     Some(RenderCommand {
-        // Filled in by attach_clip_masks, which needs every command first.
-        clip: None,
         shadows: effects.shadows,
         inner_shadows: effects.inner_shadows,
         blur: effects.blur,
@@ -1895,8 +1931,6 @@ fn path_command(
     );
     let effects = effects_from(path.effects(), opacity);
     Some(RenderCommand {
-        // Filled in by attach_clip_masks, which needs every command first.
-        clip: None,
         shadows: effects.shadows,
         inner_shadows: effects.inner_shadows,
         blur: effects.blur,
@@ -1969,8 +2003,6 @@ fn compound_path_command(
     // reads as no effects.
     let effects = effects_from(path.effects(), opacity);
     Some(RenderCommand {
-        // Filled in by attach_clip_masks, which needs every command first.
-        clip: None,
         shadows: effects.shadows,
         inner_shadows: effects.inner_shadows,
         blur: effects.blur,
@@ -2636,10 +2668,6 @@ fn draw_command(
 ) {
     use vello::kurbo::Shape as _;
     use vello::peniko::Fill;
-
-    // `command.clip` is not read here: a mask arrives as a
-    // `RenderLayerKind::Mask` layer around the command, which masks with the
-    // mask's alpha where the clip could only cut along its outline.
 
     // A non-Normal blend needs its own layer: vello composites a layer against
     // the backdrop, where a bare fill just paints over it.
@@ -3372,7 +3400,7 @@ fn skinning_space(
     }
 }
 
-/// The mask's outline as a path, in its own local space.
+/// The shape's outline as a path, in its own local space.
 #[cfg(any(feature = "vello-render", feature = "web-runtime"))]
 pub(crate) fn shape_path(shape: &RenderShape) -> kurbo::BezPath {
     use kurbo::{Ellipse, Rect, Shape as _};
@@ -3401,10 +3429,7 @@ pub(crate) fn shape_path(shape: &RenderShape) -> kurbo::BezPath {
         RenderShape::Image { width, height, .. } => {
             Rect::new(0.0, 0.0, *width, *height).to_path(0.1)
         }
-        // Unreachable: `attach_clip_masks` never builds a clip from text,
-        // because there is no assembled outline to clip with. An empty path
-        // here would clip the content away entirely, which is the opposite of
-        // the intended fallback.
+        // Text has no assembled outline; callers that need one use its box.
         RenderShape::Text { .. } => kurbo::BezPath::new(),
     }
 }

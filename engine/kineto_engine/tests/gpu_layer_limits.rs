@@ -125,7 +125,6 @@ fn command(id: &str, shape: RenderShape, color: RenderColor, at: (f64, f64)) -> 
         shadows: vec![],
         inner_shadows: vec![],
         blur: None,
-        clip: None,
         layers: vec![],
         blend_mode: RenderBlendMode::Normal,
     }

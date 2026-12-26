@@ -225,6 +225,11 @@ fn evaluate_track_at<'a>(
         }
         lo = i;
     }
+    // Times out of order, or a time that is not a number, end the search on
+    // the last key: there is no segment after it.
+    if lo + 1 >= kfs.len() {
+        return Some(raw_value(last));
+    }
     let a = kfs.get(lo);
     let b = kfs.get(lo + 1);
 

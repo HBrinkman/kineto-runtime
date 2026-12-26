@@ -21,8 +21,16 @@ public enum KinetoRuntimeError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-public final class KinetoPlayer {
+/// A loaded document and its playback.
+///
+/// Safe to call from any thread: calls on one player wait for each other, so a
+/// background `advance` cannot run while the view draws. Sound callbacks and views
+/// still belong on the main thread.
+public final class KinetoPlayer: @unchecked Sendable {
     private var handle: OpaquePointer?
+    /// The engine allows one call per player at a time, and text it returns lives
+    /// only until the next one.
+    private let lock = NSRecursiveLock()
 
     public convenience init(contentsOf url: URL) throws {
         try self.init(data: Data(contentsOf: url))
@@ -188,6 +196,8 @@ public final class KinetoPlayer {
         guard let handle else {
             return nil
         }
+        lock.lock()
+        defer { lock.unlock() }
         return copyStateMachineString(stateMachineId, handle: handle, kineto_get_active_state)
     }
 
@@ -195,6 +205,8 @@ public final class KinetoPlayer {
         guard let handle else {
             return nil
         }
+        lock.lock()
+        defer { lock.unlock() }
         return copyStateMachineString(stateMachineId, handle: handle, kineto_get_active_transition)
     }
 
@@ -239,24 +251,23 @@ public final class KinetoPlayer {
 
     /// The document's state machines, in document order.
     public func stateMachines() -> [MachineInfo] {
-        guard let handle, let joined = kineto_state_machines(handle) else {
+        guard let joined = text(kineto_state_machines) else {
             return []
         }
-        return Self.records(String(cString: joined), fields: 2).map {
+        return Self.records(joined, fields: 2).map {
             MachineInfo(id: $0[0], name: $0[1])
         }
     }
 
     /// One machine's inputs. Empty when nothing carries `machineID`.
     public func inputs(in machineID: String) -> [InputInfo] {
-        guard let handle else {
-            return []
+        let joined = text { handle in
+            machineID.withCString { kineto_machine_inputs(handle, $0) }
         }
-        let joined = machineID.withCString { kineto_machine_inputs(handle, $0) }
         guard let joined else {
             return []
         }
-        return Self.records(String(cString: joined), fields: 5).compactMap { fields in
+        return Self.records(joined, fields: 5).compactMap { fields in
             guard
                 let raw = UInt8(fields[2]),
                 let kind = InputInfo.Kind(rawValue: raw)
@@ -278,10 +289,10 @@ public final class KinetoPlayer {
 
     /// The document's animation clips.
     public func clips() -> [ClipInfo] {
-        guard let handle, let joined = kineto_animations(handle) else {
+        guard let joined = text(kineto_animations) else {
             return []
         }
-        return Self.records(String(cString: joined), fields: 3).map {
+        return Self.records(joined, fields: 3).map {
             ClipInfo(id: $0[0], name: $0[1], duration: Double($0[2]) ?? 0)
         }
     }
@@ -342,10 +353,10 @@ public final class KinetoPlayer {
 
     /// Every audio file this document needs, timeline and machine alike.
     public func audioAssets() -> [AudioAssetInfo] {
-        guard let handle, let joined = kineto_audio_assets(handle) else {
+        guard let joined = text(kineto_audio_assets) else {
             return []
         }
-        return Self.records(String(cString: joined), fields: 3).map { fields in
+        return Self.records(joined, fields: 3).map { fields in
             AudioAssetInfo(
                 id: fields[0],
                 fileName: fields[1],
@@ -375,10 +386,10 @@ public final class KinetoPlayer {
     /// Poll it after each `advance`. Empty means silence, which is also the
     /// answer while paused somewhere no clip covers.
     public func activeAudioClips() -> [ActiveAudioClip] {
-        guard let handle, let joined = kineto_active_audio_clips(handle) else {
+        guard let joined = text(kineto_active_audio_clips) else {
             return []
         }
-        return Self.records(String(cString: joined), fields: 5).compactMap { fields in
+        return Self.records(joined, fields: 5).compactMap { fields in
             guard
                 let position = Double(fields[3]),
                 let volume = Double(fields[4])
@@ -413,24 +424,16 @@ public final class KinetoPlayer {
     /// handed the same firing twice; never de-duplicated, because the same
     /// sound twice is two firings — which is what a double-tap is.
     public func takeFiredAudioEvents() -> [String] {
-        guard let handle else {
+        guard let joined = text({ kineto_take_fired_audio_events($0, nil) }) else {
             return []
         }
-        var count: UInt32 = 0
-        guard let joined = kineto_take_fired_audio_events(handle, &count), count > 0 else {
-            return []
-        }
-        return String(cString: joined).split(separator: "\n").map(String.init)
+        return joined.split(separator: "\n").map(String.init)
     }
 
     /// Every sound the document names, so a firing can be mapped onto the
     /// app's own audio.
     public func audioEvents() -> [AudioEvent] {
-        guard let handle, let joined = kineto_audio_events(handle) else {
-            return []
-        }
-        let records = String(cString: joined)
-        guard !records.isEmpty else {
+        guard let records = text(kineto_audio_events) else {
             return []
         }
         // `id\tname\tsourceName`, with an empty third field when the sound
@@ -448,6 +451,8 @@ public final class KinetoPlayer {
         guard let handle else {
             return nil
         }
+        lock.lock()
+        defer { lock.unlock() }
         let required = kineto_hit_test_document_point(handle, Double(point.x), Double(point.y), nil, 0)
         guard required > 1 else {
             return nil
@@ -466,14 +471,28 @@ public final class KinetoPlayer {
         return String(cString: buffer)
     }
 
-    fileprivate var rawHandle: OpaquePointer? {
-        handle
+    fileprivate func render(on surface: UnsafeMutableRawPointer) throws {
+        try withHandle { handle in
+            try check(kineto_render(handle, surface))
+        }
+    }
+
+    /// The engine's answer, copied before another call can replace it.
+    private func text(_ call: (OpaquePointer) -> UnsafePointer<CChar>?) -> String? {
+        guard let handle else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return call(handle).map(String.init(cString:))
     }
 
     private func withHandle<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
         guard let handle else {
             throw KinetoRuntimeError.operationFailed(KinetoStatus_NullPointer, "Player has been destroyed")
         }
+        lock.lock()
+        defer { lock.unlock() }
         return try body(handle)
     }
 
@@ -716,10 +735,10 @@ public final class KinetoPlayerViewController: UIViewController {
                 audio.collectFinished()
             }
         }
-        guard let renderSurface, let handle = player.rawHandle else {
+        guard let renderSurface else {
             throw KinetoRuntimeError.invalidSurface
         }
-        try checkRenderStatus(kineto_render(handle, renderSurface))
+        try player.render(on: renderSurface)
     }
 
     private func ensureSurface() {
@@ -780,13 +799,6 @@ public final class KinetoPlayerViewController: UIViewController {
             } else {
                 showRenderError(String(describing: error))
             }
-        }
-    }
-
-    private func checkRenderStatus(_ status: KinetoStatus) throws {
-        guard isOk(status) else {
-            let message = player.rawHandle.flatMap(kineto_last_error_message).map(String.init(cString:)) ?? ""
-            throw KinetoRuntimeError.operationFailed(status, message)
         }
     }
 

@@ -21,7 +21,7 @@ pub use vello_scene::{
     ComponentSupport, LayerOp, RenderBlendMode, RenderLayer, RenderLayerKind, RenderMask,
     RenderShadow,
     ContourSegments,
-    CubicSegment, RenderCap, RenderClip, RenderColor, RenderCommand, RenderGradientStop,
+    CubicSegment, RenderCap, RenderColor, RenderCommand, RenderGradientStop,
     RenderJoin, RenderPaint, RenderPathContour,
     RenderPathPoint, RenderScene, RenderShape, RenderSpread, RenderStroke, RenderStrokeAlign,
     RenderTransform, trim_windows, TrimWindow,

@@ -14,8 +14,8 @@ use kineto_engine::format::generated::kineto::{
 use kineto_engine::animation::timeline_eval::PropertyValue;
 use kineto_engine::player::KinetoPlayer;
 use kineto_engine::render::{
-    build_render_scene, fit_transform, RenderCap, RenderColor, RenderJoin, RenderPaint,
-    RenderShape, RenderSpread, RenderStrokeAlign,
+    build_render_scene, fit_transform, RenderCap, RenderColor, RenderCommand, RenderJoin,
+    RenderLayerKind, RenderPaint, RenderShape, RenderSpread, RenderStrokeAlign,
 };
 
 fn assert_close(actual: f64, expected: f64, epsilon: f64) {
@@ -1003,6 +1003,18 @@ fn a_degenerate_surface_draws_one_to_one_rather_than_collapsing() {
     assert_eq!(fit_transform((0.0, 0.0), (400.0, 400.0)), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 }
 
+/// The mask layers a command is drawn into: the group, and the mask's index.
+fn masks_of(command: &RenderCommand) -> Vec<(&str, usize)> {
+    command
+        .layers
+        .iter()
+        .filter_map(|layer| match layer.kind {
+            RenderLayerKind::Mask { mask } => Some((layer.group_id.as_str(), mask)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// GroupNode.maskChildId had no schema field until issue #111, so masked
 /// artwork exported and drew unmasked.
 #[test]
@@ -1019,8 +1031,10 @@ fn clips_a_groups_children_to_its_mask() {
         .iter()
         .find(|c| c.node_id == "art")
         .expect("the artwork should draw");
-    let clip = art.clip.as_ref().expect("the artwork should be clipped");
-    assert_eq!(clip.node_id, "mask");
+    assert_eq!(masks_of(art), [("group", 0)]);
+    assert_eq!(scene.masks.len(), 1);
+    assert_eq!(scene.masks[0].mask_node_id, "mask");
+    assert_eq!(scene.masks[0].commands.len(), 1);
 
     // A creative-app clipping mask keeps its base visible, and the base is not
     // clipped by itself.
@@ -1029,7 +1043,7 @@ fn clips_a_groups_children_to_its_mask() {
         .iter()
         .find(|c| c.node_id == "mask")
         .expect("the mask should still draw as artwork");
-    assert!(mask.clip.is_none());
+    assert!(masks_of(mask).is_empty());
 }
 
 /// Mirrors `effectiveMaskChildId` (`document_helpers.dart:245`): with nothing
@@ -1044,7 +1058,8 @@ fn a_group_whose_only_child_is_its_mask_clips_nothing() {
 
     let scene = build_render_scene(document, &frame);
 
-    assert!(scene.commands.iter().all(|c| c.clip.is_none()));
+    assert!(scene.masks.is_empty());
+    assert!(scene.commands.iter().all(|c| masks_of(c).is_empty()));
     assert!(scene.commands.iter().any(|c| c.node_id == "mask"));
 }
 
@@ -1060,7 +1075,8 @@ fn a_mask_id_that_names_a_node_outside_the_group_clips_nothing() {
 
     let scene = build_render_scene(document, &frame);
 
-    assert!(scene.commands.iter().all(|c| c.clip.is_none()));
+    assert!(scene.masks.is_empty());
+    assert!(scene.commands.iter().all(|c| masks_of(c).is_empty()));
 }
 
 /// The exporter lists a group's members before the group, so drawing in
@@ -1105,9 +1121,10 @@ fn clips_artwork_nested_inside_a_clip_groups_child_group() {
     let scene = build_render_scene(document, &frame);
 
     let art = scene.commands.iter().find(|c| c.node_id == "art").expect("art should draw");
-    assert_eq!(art.clip.as_ref().map(|c| c.node_id.as_str()), Some("mask"));
+    assert_eq!(masks_of(art), [("clip", 0)]);
+    assert_eq!(scene.masks[0].mask_node_id, "mask");
     let mask = scene.commands.iter().find(|c| c.node_id == "mask").expect("mask should draw");
-    assert!(mask.clip.is_none());
+    assert!(masks_of(mask).is_empty());
 }
 
 fn stack_group<'a>(

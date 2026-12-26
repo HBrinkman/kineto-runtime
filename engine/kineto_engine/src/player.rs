@@ -4,6 +4,7 @@ use crate::animation::blend::{blend_ordered, mix_samples, LayerSample};
 use crate::animation::rest_values::rest_values_for;
 use crate::animation::{evaluate_animation, static_property_key, NodeOverrides, PropertyValue};
 use crate::bindings::apply_bindings;
+use crate::bones::fk_solver::hold;
 use crate::bones::ik_evaluator::evaluate_skeletal_from_fk;
 use crate::bones::{
     bones_from_document, ik_chains_from_document, ik_targets_from_document, solve_fk, Matrix4,
@@ -104,6 +105,7 @@ impl MachineRuntimeState {
 /// under construction.
 #[derive(Debug, Clone)]
 pub struct KinetoPlayer {
+    /// Verified by `load` and never written to again; `document` relies on it.
     bytes: Vec<u8>,
     active_animation_id: Option<String>,
     /// Where each pointer-following target is being asked to go, and how fast
@@ -134,9 +136,12 @@ pub struct KinetoPlayer {
 }
 
 impl KinetoPlayer {
-    pub fn load(bytes: impl Into<Vec<u8>>) -> Result<Self, format::InvalidFlatbuffer> {
+    /// Opens a `.kvk`, refusing one that is malformed or that asks for
+    /// something no document can mean ([`format::validate`]).
+    pub fn load(bytes: impl Into<Vec<u8>>) -> Result<Self, format::LoadError> {
         let bytes = bytes.into();
         let document = format::load(&bytes)?;
+        format::validate(&document)?;
         let mut machines = HashMap::new();
         for machine in document.state_machines().unwrap_or_default() {
             machines.insert(machine.id().to_owned(), MachineRuntimeState::new());
@@ -189,7 +194,7 @@ impl KinetoPlayer {
     }
 
     pub fn seek(&mut self, time: f64) -> Result<EvaluatedFrame, format::InvalidFlatbuffer> {
-        self.current_time = time.max(0.0);
+        self.current_time = seconds(time);
         // Scrubbing always resumes forward — see Dart Playback.seek.
         self.direction = 1;
         self.evaluate_frame()
@@ -214,7 +219,7 @@ impl KinetoPlayer {
     }
 
     pub fn advance(&mut self, dt: f64) -> Result<EvaluatedFrame, format::InvalidFlatbuffer> {
-        let delta = dt.max(0.0);
+        let delta = seconds(dt);
         self.chase_following_targets(delta);
         self.advance_state_machines(delta)?;
 
@@ -265,6 +270,8 @@ impl KinetoPlayer {
             .machines
             .get_mut(state_machine_id)
             .ok_or_else(|| format!("Unknown state machine id \"{state_machine_id}\""))?;
+        // Not a number reads as zero, as it already did where it is clamped.
+        let value = if value.is_nan() { 0.0 } else { value.clamp(-1e9, 1e9) };
         machine.input_values = machine.input_values.clone().set_number(input_id, value);
         Ok(())
     }
@@ -922,7 +929,8 @@ impl KinetoPlayer {
     }
 
     pub fn document(&self) -> Result<format::Document<'_>, format::InvalidFlatbuffer> {
-        format::load(&self.bytes)
+        // SAFETY: `load` verified these bytes, and nothing changes them.
+        Ok(unsafe { format::reopen(&self.bytes) })
     }
 
     fn advance_state_machines(&mut self, delta: f64) -> Result<(), format::InvalidFlatbuffer> {
@@ -1342,6 +1350,9 @@ impl KinetoPlayer {
     /// is inside the target's own box — and a target with no extent has no box
     /// to be inside, so it never qualifies.
     fn aim_following_targets(&mut self, x: f64, y: f64) -> Result<(), format::InvalidFlatbuffer> {
+        if !on_canvas(x, y) {
+            return Ok(());
+        }
         let document = self.document()?;
         let mut aimed: Vec<String> = Vec::new();
         for target in document.ik_targets().unwrap_or_default().iter() {
@@ -1413,6 +1424,9 @@ impl KinetoPlayer {
                 }
                 // Spring: overshoots, then settles.
                 2 => {
+                    // A spring stepped by more than this gains speed instead
+                    // of settling. Hosts cap a frame at the same length.
+                    let dt = dt.min(0.05);
                     const STIFFNESS: f64 = 220.0;
                     const DAMPING: f64 = 18.0;
                     let velocity = self.follow_velocity.get(&id).copied().unwrap_or((0.0, 0.0));
@@ -1458,7 +1472,7 @@ impl KinetoPlayer {
     ) -> Result<(), format::InvalidFlatbuffer> {
         let document = self.document()?;
         let bindings = document.input_bindings().unwrap_or_default();
-        if bindings.is_empty() {
+        if bindings.is_empty() || !on_canvas(x, y) {
             return Ok(());
         }
 
@@ -1562,7 +1576,7 @@ impl KinetoPlayer {
         let document = self.document()?;
         let width = document.canvas_width() as f64;
         let height = document.canvas_height() as f64;
-        if width <= 0.0 || height <= 0.0 {
+        if width <= 0.0 || height <= 0.0 || !on_canvas(x, y) {
             return Ok(());
         }
         let nx = (x / width).clamp(0.0, 1.0);
@@ -1694,28 +1708,32 @@ impl KinetoPlayer {
     }
 
     /// Advances `current_time` for `PingPong` loop mode using explicit
-    /// direction state (see the `direction` field doc comment). The `while`
-    /// loop handles a single oversized `delta` bouncing across more than one
-    /// reflection, landing on the correct phase instead of overshooting.
+    /// direction state (see the `direction` field doc comment). A single
+    /// oversized `delta` that spans more than one reflection lands on the
+    /// correct phase instead of overshooting.
     fn advance_ping_pong(&mut self, delta: f64, duration: f64) {
         if duration <= 0.0 {
             self.current_time = 0.0;
             return;
         }
-        let mut t = self.current_time + delta * self.direction as f64;
-        let mut dir = self.direction;
-        while t > duration || t < 0.0 {
-            if t > duration {
-                t = 2.0 * duration - t;
-                dir = -dir;
-            }
-            if t < 0.0 {
-                t = -t;
-                dir = -dir;
-            }
+        let period = 2.0 * duration;
+        // The place in one there-and-back cycle: the way back is its second
+        // half. In one step however many reflections `delta` spans, because a
+        // tiny duration fits billions of them in a frame.
+        let phase = if self.direction < 0 {
+            period - self.current_time
+        } else {
+            self.current_time
+        };
+        let next = phase + delta;
+        let next = if next > period { next % period } else { next };
+        if next > duration {
+            self.current_time = period - next;
+            self.direction = -1;
+        } else {
+            self.current_time = next;
+            self.direction = 1;
         }
-        self.current_time = t;
-        self.direction = dir;
     }
 
     /// Handles `Loop` and `OneShot` wrapping. `PingPong` is advanced via
@@ -1761,6 +1779,21 @@ impl KinetoPlayer {
             .map(|input| input.id().to_owned())
             .ok_or_else(|| format!("Unknown input name \"{input_name}\""))
     }
+}
+
+/// Whether a pointer is somewhere a document can be: a host that maps a touch
+/// through a view without a size hands over infinity or not-a-number.
+fn on_canvas(x: f64, y: f64) -> bool {
+    x.abs() <= 1e9 && y.abs() <= 1e9
+}
+
+/// A host's time value as something the evaluator can step by: not negative,
+/// and finite. A host that divides by a zero frame rate hands over infinity.
+fn seconds(value: f64) -> f64 {
+    if value.is_nan() {
+        return 0.0;
+    }
+    value.clamp(0.0, 1e9)
 }
 
 /// Use the parent's axes at the chain root's base. The root translation
@@ -1878,7 +1911,7 @@ fn undo_shared_fk(
     rig_only: Affine,
 ) -> Affine {
     let (x, y) = apply_point(rig_only, origin.x, origin.y);
-    let clamp = |angle: f64| angle.clamp(root.min_rotation, root.max_rotation);
+    let clamp = |angle: f64| hold(angle, root.min_rotation, root.max_rotation);
     let turn = clamp(rotation + rig_only[1].atan2(rig_only[0])) - clamp(root.local_rotation);
     let (sin, cos) = turn.sin_cos();
     let posed = root.local_position;
@@ -1939,7 +1972,7 @@ fn looped_time(animation: &format::Animation<'_>, elapsed: f64) -> f64 {
                 period - t
             }
         }
-        format::LoopMode::OneShot if !animation.loop_() => elapsed.clamp(0.0, duration),
+        format::LoopMode::OneShot if !animation.loop_() => hold(elapsed, 0.0, duration),
         _ => elapsed % duration,
     }
 }
@@ -1964,7 +1997,7 @@ fn track_source_position(
     time: f64,
 ) -> Option<f64> {
     let start = track.start_time() as f64;
-    let offset = (track.offset() as f64).clamp(0.0, asset_duration);
+    let offset = hold(track.offset() as f64, 0.0, asset_duration.max(0.0));
     // A non-positive duration means "to the end of the asset", the same thing
     // the editor stores as null.
     let stored = track.duration() as f64;
