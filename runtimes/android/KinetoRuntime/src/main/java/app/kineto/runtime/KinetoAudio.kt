@@ -4,10 +4,15 @@ import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 // Runtime audio for state-machine sounds and timeline clips: the Android half of
 // what `KinetoAudio.swift` does on iOS.
@@ -62,12 +67,16 @@ interface KinetoSound {
 
     /** Whether it has played to the end. Null when the implementation cannot say. */
     val isFinished: Boolean? get() = null
+
+    /** Whether its file turned out not to open, after the sound was handed out. */
+    val isFailed: Boolean get() = false
 }
 
 /** Makes sounds from sources. */
 fun interface KinetoSoundFactory {
     /**
-     * A sound for [source], or null when it cannot be opened. A file that will not
+     * A sound for [source], or null when it cannot be opened. A factory that opens
+     * files later reports that through [KinetoSound.isFailed]. A file that will not
      * open is not an error the machine should notice.
      */
     fun makeSound(source: KinetoSoundSource): KinetoSound?
@@ -237,11 +246,20 @@ class KinetoAudioDirector(
     /** Every firing that made no sound. Diagnostics, not an error path. */
     var onMiss: ((Miss) -> Unit)? = null
 
-    /** Every firing that did make a sound, so a log shows both halves. */
+    /**
+     * Every firing that was given a sound, so a log shows both halves. A file that
+     * then turns out not to open reaches [onMiss] as well, on a later frame.
+     */
     var onPlay: ((KinetoPlayer.AudioEvent) -> Unit)? = null
 
     private val catalogue = events.associateBy { it.id }
-    private val playing = mutableListOf<KinetoSound>()
+    private class Playing(
+        val sound: KinetoSound,
+        val event: KinetoPlayer.AudioEvent,
+        val source: KinetoSoundSource,
+    )
+
+    private val playing = mutableListOf<Playing>()
 
     /** How many sounds this director currently owns. Test and diagnostic seam. */
     val activeSoundCount: Int get() = playing.size
@@ -268,7 +286,7 @@ class KinetoAudioDirector(
                 onMiss?.invoke(Miss.Unplayable(event, source))
                 continue
             }
-            playing += sound
+            playing += Playing(sound, event, source)
             sound.play()
             onPlay?.invoke(event)
             played += 1
@@ -283,21 +301,21 @@ class KinetoAudioDirector(
     fun stopAll() {
         val sounds = playing.toList()
         playing.clear()
-        sounds.forEach { it.stop() }
+        sounds.forEach { it.sound.stop() }
     }
 
     /**
      * Releases finished sounds, so a long session does not accumulate players. A
-     * sound that cannot say whether it finished is left to [stopAll].
+     * sound that cannot say whether it finished is left to [stopAll]. Reports the
+     * ones whose file did not open.
      */
     fun collectFinished() {
-        val iterator = playing.iterator()
-        while (iterator.hasNext()) {
-            val sound = iterator.next()
-            if (sound.isFinished == true) {
-                iterator.remove()
-                sound.stop()
-            }
+        val done = playing.filter { it.sound.isFinished == true || it.sound.isFailed }
+        if (done.isEmpty()) return
+        playing.removeAll(done)
+        for (it in done) {
+            it.sound.stop()
+            if (it.sound.isFailed) onMiss?.invoke(Miss.Unplayable(it.event, it.source))
         }
     }
 }
@@ -343,6 +361,9 @@ class KinetoTimelineAudio(
     /** Where each clip was on the last [sync]. */
     private val positions = HashMap<String, Double>()
 
+    /** Clips whose file did not open: reported once, not opened again every frame. */
+    private val failed = HashSet<String>()
+
     /** Track ids currently sounding. Test and diagnostic seam. */
     val activeTrackIds: Set<String> get() = voices.keys.toSet()
 
@@ -363,7 +384,16 @@ class KinetoTimelineAudio(
             onStop?.invoke(trackId)
         }
 
+        failed.retainAll(wanted.keys)
+
         for (clip in clips) {
+            if (clip.trackId in failed) continue
+            if (voices[clip.trackId]?.isFailed == true) {
+                voices.remove(clip.trackId)?.stop()
+                failed += clip.trackId
+                onMissingFile?.invoke(clip)
+                continue
+            }
             val voice = voices[clip.trackId]
             val previous = positions.put(clip.trackId, clip.sourcePosition)
             if (voice != null) {
@@ -406,6 +436,7 @@ class KinetoTimelineAudio(
     private fun silence() {
         val all = voices.values.toList()
         voices.clear()
+        failed.clear()
         all.forEach { it.stop() }
     }
 
@@ -419,16 +450,27 @@ class KinetoTimelineAudio(
 }
 
 /**
- * The real factory: one [MediaPlayer] per sound, prepared synchronously so a
- * firing is heard on the frame it fired, the way iOS opens one `AVAudioPlayer` per
- * firing. MediaPlayer rather than SoundPool because the timeline needs seek and a
- * position, and SoundPool loads asynchronously, so a sound's first firing would be
- * lost.
+ * The real factory: one [MediaPlayer] per sound, the way iOS opens one
+ * `AVAudioPlayer` per firing. MediaPlayer rather than SoundPool because the
+ * timeline needs seek and a position.
+ *
+ * Opening a file takes long enough to drop frames, so that happens on a worker.
+ * The sound is handed out at once and remembers what it was asked to do until its
+ * file is open. One that will not open says so through [KinetoSound.isFailed].
  */
 class KinetoMediaPlayerSoundFactory(context: Context) : KinetoSoundFactory {
     private val context = context.applicationContext
 
-    override fun makeSound(source: KinetoSoundSource): KinetoSound? {
+    override fun makeSound(source: KinetoSoundSource): KinetoSound =
+        OpeningSound(
+            open = { open(source) },
+            worker = { opener.execute(it) },
+            main = { main.post(it) },
+            clock = { SystemClock.uptimeMillis() / 1000.0 },
+        )
+
+    /** Slow: a decoder is made and the file is read. Null when it cannot be played. */
+    private fun open(source: KinetoSoundSource): KinetoSound? {
         val player = MediaPlayer()
         return try {
             player.setAudioAttributes(
@@ -443,13 +485,8 @@ class KinetoMediaPlayerSoundFactory(context: Context) : KinetoSoundFactory {
         } catch (_: IOException) {
             player.release()
             null
-        } catch (_: IllegalStateException) {
-            player.release()
-            null
-        } catch (_: IllegalArgumentException) {
-            player.release()
-            null
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+            // A bad state, argument, permission or resource id: no sound either way.
             player.release()
             null
         }
@@ -483,12 +520,101 @@ class KinetoMediaPlayerSoundFactory(context: Context) : KinetoSoundFactory {
         val name = digest(key.toByteArray()) + (extension?.let { ".$it" } ?: "")
         val directory = File(context.cacheDir, "kineto-sounds").apply { mkdirs() }
         val file = File(directory, name)
-        if (!file.isFile) file.writeBytes(bytes())
+        // Two sounds can open the same file at once on different workers.
+        synchronized(cacheLock) {
+            if (!file.isFile) {
+                val partial = File(directory, "$name.part")
+                partial.writeBytes(bytes())
+                if (!partial.renameTo(file)) throw IOException("cannot write $file")
+            }
+        }
         return file
     }
 
     private fun digest(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        val main = Handler(Looper.getMainLooper())
+        val cacheLock = Any()
+
+        /** Two, so one slow file does not hold up every other sound. */
+        val opener: ExecutorService = Executors.newFixedThreadPool(2) { task ->
+            Thread(task, "kineto-sound").apply { isDaemon = true }
+        }
+    }
+}
+
+/**
+ * A sound whose file is still being opened. Calls made meanwhile are kept, and
+ * carried out when it is open. Used on the main thread only; [open] runs through
+ * [worker], and its result comes back through [main].
+ */
+internal class OpeningSound(
+    open: () -> KinetoSound?,
+    worker: (() -> Unit) -> Unit,
+    main: (() -> Unit) -> Unit,
+    private val clock: () -> Double,
+) : KinetoSound {
+    private var opened: KinetoSound? = null
+    private var stopped = false
+    private var volume: Double? = null
+    private var position: Double? = null
+    private var playingSince: Double? = null
+
+    override var isFailed = false
+        private set
+
+    init {
+        worker {
+            val sound = open()
+            main { ready(sound) }
+        }
+    }
+
+    private fun ready(sound: KinetoSound?) {
+        if (stopped) {
+            sound?.stop()
+            return
+        }
+        if (sound == null) {
+            isFailed = true
+            return
+        }
+        opened = sound
+        volume?.let(sound::setVolume)
+        val since = playingSince
+        // The timeline went on while the file was being opened; a one-shot, which
+        // never seeks, starts at its beginning.
+        position?.let { sound.seek(it + if (since == null) 0.0 else clock() - since) }
+        if (since != null) sound.play()
+    }
+
+    override fun play() {
+        if (stopped) return
+        opened?.play() ?: run { if (playingSince == null) playingSince = clock() }
+    }
+
+    override fun stop() {
+        if (stopped) return
+        stopped = true
+        opened?.stop()
+    }
+
+    override fun setVolume(volume: Double) {
+        this.volume = volume
+        opened?.setVolume(volume)
+    }
+
+    override fun seek(positionSeconds: Double) {
+        opened?.let { return it.seek(positionSeconds) }
+        position = positionSeconds
+        if (playingSince != null) playingSince = clock()
+    }
+
+    override val currentPosition: Double? get() = opened?.currentPosition
+
+    override val isFinished: Boolean get() = stopped || opened?.isFinished == true
 }
 
 private class MediaPlayerSound(private val player: MediaPlayer) : KinetoSound {

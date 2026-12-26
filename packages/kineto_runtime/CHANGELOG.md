@@ -9,6 +9,8 @@ First development pre-release, for testing on real projects and devices.
   (bool, number, trigger), pointer events and hit testing, audio event
   reporting. Every failure is a `KinetoRuntimeException` with a reason.
 - A `.kvk` made for a newer runtime does not load; the reason says to update.
+- `KinetoPlayerView(onError:)`: the app hears what stopped the drawing.
+- Android: what is behind a document without a background shows through.
 - `KinetoSounds`: play the sounds an app ships for a document.
 - `KinetoPlayer.asWidget()`: iOS `UiKitView` (Metal), Android `AndroidView`
   (`SurfaceView`), web `HtmlElementView` (Canvas 2D fallback).

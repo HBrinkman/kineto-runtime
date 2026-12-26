@@ -26,6 +26,9 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
 
   static bool get _hasNativeView => Platform.isAndroid || Platform.isIOS;
 
+  /// Where the native view reports its failures.
+  MethodChannel? _reports;
+
   int? _activePointer;
 
   /// Where the active press started, in document space.
@@ -53,8 +56,36 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
 
   @override
   void dispose() {
+    _listenTo(null);
     _abandonPress(widget.player);
     super.dispose();
+  }
+
+  /// What the native view said before this is kept for us by Flutter.
+  void _listenTo(int? viewId) {
+    _reports?.setMethodCallHandler(null);
+    _reports = viewId == null ? null : MethodChannel('$_viewType/$viewId');
+    _reports?.setMethodCallHandler((call) async {
+      if (call.method != 'error') return;
+      final report = call.arguments as Map<Object?, Object?>;
+      widget.onError?.call(
+        KinetoRuntimeException(
+          KinetoStatus.fromCode(report['status']! as int),
+          report['message']! as String,
+        ),
+      );
+    });
+  }
+
+  /// Runs [call]. Without [KinetoPlayerView.onError] a failure is thrown.
+  void _reporting(void Function() call) {
+    final onError = widget.onError;
+    if (onError == null) return call();
+    try {
+      call();
+    } on KinetoRuntimeException catch (error) {
+      onError(error);
+    }
   }
 
   void _deliver(KinetoPointerEvent kind, PointerEvent event) {
@@ -62,10 +93,12 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
     if (player.isDisposed) return;
     final size = context.size;
     if (size == null || size.isEmpty) return;
-    final point = player.documentPoint(event.localPosition, size);
-    if (kind == KinetoPointerEvent.down) _pressPoint = point;
-    final fired = player.pointerEvent(kind, point.dx, point.dy);
-    widget.onPointerEvent?.call(kind, fired);
+    _reporting(() {
+      final point = player.documentPoint(event.localPosition, size);
+      if (kind == KinetoPointerEvent.down) _pressPoint = point;
+      final fired = player.pointerEvent(kind, point.dx, point.dy);
+      widget.onPointerEvent?.call(kind, fired);
+    });
   }
 
   /// Ends a press on [player], which can outlive this view: without the up and
@@ -108,8 +141,10 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
     final player = widget.player;
     final size = context.size;
     if (player.isDisposed || size == null || size.isEmpty) return;
-    final point = player.documentPoint(event.localPosition, size);
-    player.pointerMoved(point.dx, point.dy);
+    _reporting(() {
+      final point = player.documentPoint(event.localPosition, size);
+      player.pointerMoved(point.dx, point.dy);
+    });
   }
 
   void _release(PointerEvent event) {
@@ -145,6 +180,7 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
         viewType: _viewType,
         creationParams: _creationParams,
         creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: _listenTo,
         gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
       );
     } else if (Platform.isIOS) {
@@ -153,6 +189,7 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView> {
         viewType: _viewType,
         creationParams: _creationParams,
         creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: _listenTo,
         gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
       );
     } else {

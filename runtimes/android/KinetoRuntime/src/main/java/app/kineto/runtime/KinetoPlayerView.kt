@@ -1,13 +1,20 @@
 package app.kineto.runtime
 
 import android.content.Context
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
+import android.os.MessageQueue
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
@@ -18,14 +25,19 @@ import java.util.concurrent.Executors
  * Main thread only, like any view. The view does not own the player: closing it is
  * the host's job, and closing it while attached stops the frame loop and reports
  * through [lastError] rather than crashing.
+ *
+ * A document with an opaque background draws on a `SurfaceView`, the cheapest way to
+ * the screen. Any other draws on a `TextureView`, so what is behind this view shows
+ * through; that needs a hardware accelerated window, which is the default.
  */
-class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.Callback {
+class KinetoPlayerView(context: Context) : FrameLayout(context) {
     var player: KinetoPlayer? = null
         set(value) {
             if (field !== value) silenceAudio()
             field = value
             pointerDown = false
             failedFrames = 0
+            useSurfaceFor(value)
             report(if (value == null) "Kineto runtime: no player loaded" else null)
             renderFrame()
             syncFrameLoop()
@@ -74,6 +86,12 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             field = value
         }
 
+    /**
+     * Called when drawing or advancing starts to fail, and when the reason changes:
+     * show a still image instead, for example.
+     */
+    var onError: ((KinetoRuntimeException) -> Unit)? = null
+
     /** What is stopping playback, or null while everything works. Also shown over the surface. */
     var lastError: String? = null
         private set
@@ -81,7 +99,14 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
     private var surfaceHandle: Long = 0
 
     /** The surface waiting for the GPU, null when none is. */
-    private var pendingHolder: SurfaceHolder? = null
+    private var pendingSurface: Surface? = null
+
+    /** What the player draws on: a [SurfaceView] or a [TextureView]. */
+    private var canvas: View? = null
+
+    /** Whether the window, this view and everything around it are visible. */
+    private var isOnScreen = false
+    private val visibleRect = Rect()
     private var failedFrames = 0
 
     /** Draws one frame. Replaced in tests, which cannot make a driver refuse one. */
@@ -93,7 +118,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         framePosted = false
         val currentPlayer = player
-        if (!autoplay || currentPlayer == null || surfaceHandle == 0L) {
+        if (!canRun() || currentPlayer == null) {
             lastFrameNanos = 0L
             return@FrameCallback
         }
@@ -106,7 +131,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
                 // Reposting would hit the same error at 60 Hz. A new player or a
                 // new surface starts the loop again.
                 stopFrameLoop()
-                report(error.message ?: "Kineto advance failed")
+                report(error, "Kineto advance failed")
                 return@FrameCallback
             }
             // After the advance, so a sound is never heard for a transition this
@@ -117,12 +142,8 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         lastFrameNanos = frameTimeNanos
         // One frame a driver refuses is not the end of the animation. A surface that
         // refuses every frame is: a new one, or a new size, starts the loop again.
-        failedFrames = if (renderFrame()) 0 else failedFrames + 1
+        failedFrames = if (letMainThreadRest() || renderFrame()) 0 else failedFrames + 1
         if (failedFrames < MAX_FAILED_FRAMES) syncFrameLoop() else stopFrameLoop()
-    }
-
-    private val surfaceView = SurfaceView(context).apply {
-        holder.addCallback(this@KinetoPlayerView)
     }
 
     private val statusView = TextView(context).apply {
@@ -130,22 +151,42 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         text = "Kineto runtime: no player loaded"
     }
 
+    /** When the main thread last had nothing to do. */
+    private var restedAt = 0L
+    private val restHandler = MessageQueue.IdleHandler {
+        restedAt = SystemClock.uptimeMillis()
+        true
+    }
+
+    /**
+     * Whether to leave this frame out. Every frame a TextureView gets makes Android lay
+     * out the next one at once, so the main thread never falls idle, and Android holds
+     * back work for that moment: stopping the previous activity, for one. A frame
+     * left out now and then gives it that moment.
+     */
+    private fun letMainThreadRest(): Boolean {
+        if (canvas !is TextureView) return false
+        val now = SystemClock.uptimeMillis()
+        if (now - restedAt < REST_AFTER_MS) return false
+        restedAt = now
+        return true
+    }
+
     init {
-        addView(
-            surfaceView,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
-        )
         addView(
             statusView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
     }
 
-    /** Draws the current frame. Returns whether it reached the surface. */
+    /** Draws the current frame. Returns false when that failed or there is no surface. */
     fun renderFrame(): Boolean {
         val currentPlayer = player ?: return false
         val currentSurface = surfaceHandle
         if (currentSurface == 0L) return false
+        // Android takes no frames from a TextureView it does not show, scrolled out
+        // of a list for instance, and drawing more would wait for it to.
+        if (canvas is TextureView && !(isOnScreen && getGlobalVisibleRect(visibleRect))) return true
 
         return try {
             draw(currentPlayer, currentSurface)
@@ -153,7 +194,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             onFrame?.invoke()
             true
         } catch (error: KinetoRuntimeException) {
-            report(error.message ?: "Kineto render failed")
+            report(error, "Kineto render failed")
             false
         }
     }
@@ -221,7 +262,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             val point = documentPoint(currentPlayer, event)
             currentPlayer.pointerEvent(kind, point.x, point.y).also { pumpFired(currentPlayer) }
         } catch (error: KinetoRuntimeException) {
-            report(error.message ?: "Kineto pointer event failed")
+            report(error, "Kineto pointer event failed")
             0
         }
         onPointerEvent?.invoke(kind, fired)
@@ -233,7 +274,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             val point = documentPoint(currentPlayer, event)
             currentPlayer.pointerMoved(point.x, point.y)
         } catch (error: KinetoRuntimeException) {
-            report(error.message ?: "Kineto pointer move failed")
+            report(error, "Kineto pointer move failed")
         }
     }
 
@@ -241,7 +282,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         try {
             audio?.pump(player)
         } catch (error: KinetoRuntimeException) {
-            report(error.message ?: "Kineto audio failed")
+            report(error, "Kineto audio failed")
         }
     }
 
@@ -251,7 +292,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         try {
             timelineAudio?.sync(player)
         } catch (error: KinetoRuntimeException) {
-            report(error.message ?: "Kineto timeline audio failed")
+            report(error, "Kineto timeline audio failed")
         }
     }
 
@@ -259,6 +300,13 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
     private fun silenceAudio() {
         audio?.stopAll()
         timelineAudio?.pauseAll()
+    }
+
+    private fun report(error: KinetoRuntimeException, fallback: String) {
+        val message = error.message ?: fallback
+        val isNew = lastError != message
+        report(message)
+        if (isNew) onError?.invoke(error)
     }
 
     private fun report(message: String?) {
@@ -269,18 +317,65 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         statusView.text = message.orEmpty()
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        attachSurface(holder)
+    /** Replaces the surface when [player] needs the other kind. */
+    private fun useSurfaceFor(player: KinetoPlayer?) {
+        if (player == null) return
+        val isOpaque = try {
+            player.backgroundColor()[3] == 255
+        } catch (_: KinetoRuntimeException) {
+            // Closed. Drawing it says so.
+            return
+        }
+        val old = canvas
+        if (old != null && isOpaque == old is SurfaceView) return
+        // Its own callbacks run while it is removed.
+        old?.let(::removeView)
+        destroySurface()
+        val new = if (isOpaque) {
+            SurfaceView(context).apply { holder.addCallback(holderCallback) }
+        } else {
+            TextureView(context).apply {
+                this.isOpaque = false
+                surfaceTextureListener = TextureCallback()
+            }
+        }
+        canvas = new
+        addView(new, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    override fun surfaceChanged(
-        holder: SurfaceHolder,
-        format: Int,
-        width: Int,
-        height: Int,
-    ) {
+    private val holderCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) = attachSurface(holder.surface)
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+            resizeSurface(holder.surface, width, height)
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) = destroySurface()
+    }
+
+    private inner class TextureCallback : TextureView.SurfaceTextureListener {
+        private var surface: Surface? = null
+
+        override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+            surface = Surface(texture).also(::attachSurface)
+        }
+
+        override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+            surface?.let { resizeSurface(it, width, height) }
+        }
+
+        override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+            destroySurface()
+            surface?.release()
+            surface = null
+            return true
+        }
+
+        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+    }
+
+    private fun resizeSurface(surface: Surface, width: Int, height: Int) {
         if (surfaceHandle == 0L) {
-            attachSurface(holder)
+            attachSurface(surface)
             return
         }
         if (width <= 0 || height <= 0) return
@@ -290,12 +385,16 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             renderFrame()
             syncFrameLoop()
         } else {
-            report(surfaceError(status))
+            reportSurface(status)
         }
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        destroySurface()
+    /** A hidden view stands still, whatever it draws on: a TextureView keeps its surface. */
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        isOnScreen = isVisible
+        if (isVisible) renderFrame()
+        syncFrameLoop()
     }
 
     override fun onDetachedFromWindow() {
@@ -309,29 +408,29 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
      * freeze the app, so that happens on a worker. The surface may be gone, or be
      * another one, by the time it is done.
      */
-    private fun attachSurface(holder: SurfaceHolder) {
-        if (pendingHolder === holder) return
+    private fun attachSurface(surface: Surface) {
+        if (pendingSurface === surface) return
         destroySurface()
-        pendingHolder = holder
+        pendingSurface = surface
         KinetoGpu.prepare {
-            if (pendingHolder === holder) {
-                pendingHolder = null
-                createSurface(holder)
+            if (pendingSurface === surface) {
+                pendingSurface = null
+                createSurface(surface)
             }
         }
     }
 
-    private fun createSurface(holder: SurfaceHolder) {
-        val width = surfaceView.width.takeIf { it > 0 } ?: holder.surfaceFrame.width()
-        val height = surfaceView.height.takeIf { it > 0 } ?: holder.surfaceFrame.height()
+    private fun createSurface(surface: Surface) {
+        val width = canvas?.width ?: 0
+        val height = canvas?.height ?: 0
         if (width <= 0 || height <= 0) {
             report("Kineto runtime: surface has no size")
             return
         }
 
-        surfaceHandle = KinetoRuntimeJni.nativeAttachSurface(holder.surface, width, height)
+        surfaceHandle = KinetoRuntimeJni.nativeAttachSurface(surface, width, height)
         if (surfaceHandle == 0L) {
-            report(surfaceError(STATUS_RENDER_FAILED))
+            reportSurface(STATUS_RENDER_FAILED)
             return
         }
         failedFrames = 0
@@ -340,7 +439,7 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
     }
 
     private fun destroySurface() {
-        pendingHolder = null
+        pendingSurface = null
         stopFrameLoop()
         val handle = surfaceHandle
         if (handle == 0L) return
@@ -348,13 +447,20 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
         KinetoRuntimeJni.nativeDestroySurface(handle)
     }
 
+    private fun canRun() = autoplay && isOnScreen && surfaceHandle != 0L
+
     private fun syncFrameLoop() {
-        if (!autoplay || player == null || surfaceHandle == 0L) {
+        if (!canRun() || player == null) {
             stopFrameLoop()
             return
         }
         if (framePosted) return
         framePosted = true
+        if (lastFrameNanos == 0L) {
+            restedAt = SystemClock.uptimeMillis()
+            Looper.myQueue().removeIdleHandler(restHandler)
+            Looper.myQueue().addIdleHandler(restHandler)
+        }
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
@@ -366,11 +472,13 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
             framePosted = false
         }
         lastFrameNanos = 0L
+        Looper.myQueue().removeIdleHandler(restHandler)
     }
 
-    private fun surfaceError(status: Int): String {
+    private fun reportSurface(status: Int) {
         val message = KinetoRuntimeJni.nativeSurfaceLastError()
-        return message.ifBlank { "Kineto surface operation failed ($status)" }
+            .ifBlank { "Kineto surface operation failed ($status)" }
+        report(KinetoRuntimeException(KinetoStatus.fromCode(status), message), message)
     }
 
     companion object {
@@ -379,6 +487,8 @@ class KinetoPlayerView(context: Context) : FrameLayout(context), SurfaceHolder.C
 
         /** About a second of nothing but failures. */
         private const val MAX_FAILED_FRAMES = 60
+
+        private const val REST_AFTER_MS = 2_000L
     }
 }
 
