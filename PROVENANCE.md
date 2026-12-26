@@ -83,6 +83,7 @@ paths and generated output:
 | 2026-12-25 | `f26fc43b8cde1fedc117adc92eeab4fd51f174f1` (runtime paths) | assets decoded once per player, one shared GPU device prepared off the main thread, frame-loop fixes on iOS and Android |
 | 2026-12-25 | `a97bbf15cd0065807cda00515fbbc00932314612` (runtime paths) | the same answers and errors on every platform; web package rebuilt here |
 | 2026-12-26 | `226cbf9fb00d4847e1b51d6a90c1907f774a0a22` (runtime paths) | files made for a newer runtime are refused; web package rebuilt here |
+| 2026-12-26 | `ef2393ef902b9256a693c3115f54a2a706484137` (runtime paths) | error callback in Flutter and Android, sounds opened off the main thread, transparent documents on Android, premultiplied colour |
 
 That sync also brings `packages/kineto_runtime/example/assets/gallery/*.kvk`,
 generated from plain shapes by a test in the source repository. `text.kvk`

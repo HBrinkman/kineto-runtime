@@ -11,11 +11,15 @@ import app.kineto.runtime.KinetoRuntimeException
 import app.kineto.runtime.KinetoSoundSource
 import app.kineto.runtime.KinetoTimelineAudio
 import io.flutter.FlutterInjector
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 
-internal class KinetoRuntimeViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+internal class KinetoRuntimeViewFactory(
+    private val messenger: BinaryMessenger,
+) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         val params = args as? Map<*, *> ?: emptyMap<Any, Any>()
         return KinetoRuntimePlatformView(
@@ -23,6 +27,7 @@ internal class KinetoRuntimeViewFactory : PlatformViewFactory(StandardMessageCod
             handle = (params["handle"] as? Number)?.toLong() ?: 0L,
             autoplay = params["autoplay"] as? Boolean ?: true,
             sounds = params["sounds"] as? Map<*, *>,
+            reports = MethodChannel(messenger, "kineto/runtime_player/$viewId"),
         )
     }
 }
@@ -39,10 +44,17 @@ private class KinetoRuntimePlatformView(
     handle: Long,
     autoplay: Boolean,
     sounds: Map<*, *>?,
+    reports: MethodChannel,
 ) : PlatformView {
     private val player = if (handle == 0L) null else KinetoPlayer.adopt(handle)
     private val view = KinetoPlayerView(context).also {
         it.autoplay = autoplay
+        it.onError = { error ->
+            reports.invokeMethod(
+                "error",
+                mapOf("status" to error.status.ordinal, "message" to error.message),
+            )
+        }
         it.player = player
         if (player != null && sounds != null) attachSounds(context, it, player, sounds)
     }

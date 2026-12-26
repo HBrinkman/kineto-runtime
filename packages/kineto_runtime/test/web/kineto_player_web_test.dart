@@ -254,4 +254,34 @@ void main() {
     // Assert
     expect(tester.getSize(find.byType(KinetoPlayerView)), const Size(320, 200));
   });
+
+  testWidgets('should tell the app what stopped the view', (tester) async {
+    // Arrange
+    final wasm = _fakeWasmPlayer([])
+      ..setProperty(
+        'documentPoint'.toJS,
+        ((JSNumber w, JSNumber h, JSNumber x, JSNumber y) =>
+                _throw.callAsFunction(null, 'renderFailed'.toJS, 'gone'.toJS))
+            .toJS,
+      );
+    final player = (await tester.runAsync(() => _load(wasm)))!;
+    final errors = <KinetoRuntimeException>[];
+    await tester.pumpWidget(
+      Center(
+        child: KinetoPlayerView(
+          player: player,
+          autoplay: false,
+          onError: errors.add,
+        ),
+      ),
+    );
+
+    // Act
+    await tester.tapAt(tester.getCenter(find.byType(KinetoPlayerView)));
+    await tester.pump();
+
+    // Assert
+    expect(errors.first.status, KinetoStatus.renderFailed);
+    expect(errors.first.message, contains('gone'));
+  });
 }
