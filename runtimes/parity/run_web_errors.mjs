@@ -43,6 +43,12 @@ const sounds = new KinetoWasmPlayer(
 );
 refused(() => new KinetoWasmPlayer(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), "loadFailed", /./);
 refused(() => new KinetoWasmPlayer(new Uint8Array()), "loadFailed", /./);
+const newer = readFileSync(resolve(root, "engine/kineto_engine/tests/fixtures/sounds_demo.kvk"));
+const table = newer.readUInt32LE(0);
+const version = newer.readUInt16LE(table - newer.readInt32LE(table) + 4); // the first field
+assert.notEqual(version, 0);
+newer.writeUInt16LE(9, table + version);
+refused(() => new KinetoWasmPlayer(newer), "loadFailed", /has version 9, .*reads up to version 2; update/);
 refused(() => sounds.setBool("machine-button", "press", true), "invalidArgument", /is a trigger, not a bool/);
 refused(() => sounds.setTrigger("machine-button", "nope"), "invalidArgument", /Unknown input name/);
 refused(() => sounds.selectAnimation("nope"), "invalidArgument", /Unknown animation id/);

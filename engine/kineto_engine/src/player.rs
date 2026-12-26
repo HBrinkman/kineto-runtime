@@ -140,11 +140,17 @@ pub struct KinetoPlayer {
 }
 
 impl KinetoPlayer {
-    /// Opens a `.kvk`, refusing one that is malformed or that asks for
-    /// something no document can mean ([`format::validate`]).
+    /// Opens a `.kvk`, refusing one that is malformed, that needs a newer
+    /// runtime, or that asks for something no document can mean
+    /// ([`format::validate`]).
     pub fn load(bytes: impl Into<Vec<u8>>) -> Result<Self, format::LoadError> {
         let bytes = bytes.into();
         let document = format::load(&bytes)?;
+        // Before `validate`: a newer file may hold values this engine would
+        // call damaged.
+        if document.version() > format::NEWEST_READABLE_VERSION {
+            return Err(format::LoadError::NewerVersion(document.version()));
+        }
         format::validate(&document)?;
         let mut machines = HashMap::new();
         for machine in document.state_machines().unwrap_or_default() {

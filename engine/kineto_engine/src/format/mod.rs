@@ -16,6 +16,10 @@ pub use generated::kineto::{
 mod validate;
 pub use validate::validate;
 
+/// The newest `Document.version` this engine reads. Raise it together with the
+/// exporter's `documentVersionFor` when the engine learns a new version.
+pub const NEWEST_READABLE_VERSION: u16 = 2;
+
 /// Why a `.kvk` cannot be played.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoadError {
@@ -24,6 +28,9 @@ pub enum LoadError {
     /// The file is well-formed but asks for something no document can mean,
     /// such as a bone that is its own ancestor.
     Invalid(String),
+    /// The file says it needs a newer runtime. Playing it anyway would leave
+    /// out whatever this engine does not know, without telling anyone.
+    NewerVersion(u16),
 }
 
 impl std::fmt::Display for LoadError {
@@ -31,6 +38,11 @@ impl std::fmt::Display for LoadError {
         match self {
             Self::Malformed(error) => write!(f, "not a valid .kvk file: {error}"),
             Self::Invalid(reason) => write!(f, "damaged .kvk file: {reason}"),
+            Self::NewerVersion(version) => write!(
+                f,
+                "this .kvk file has version {version}, but this Kineto runtime reads up to \
+                 version {NEWEST_READABLE_VERSION}; update the Kineto runtime"
+            ),
         }
     }
 }
