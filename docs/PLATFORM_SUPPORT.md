@@ -43,7 +43,8 @@ Android ABIs: `arm64-v8a` and `x86_64` only. iOS: device `arm64`, simulator
 | 2 | `Group.solo_child_id`; `SoloIndex`, `DrawOrder`, `BonePositionX`, `BonePositionY` track kinds | ignores them: every child of a swap group draws, siblings keep file order, joints stay where the file put them |
 
 Writers set 2 only when a file uses one of these, so a file without them is
-unchanged. This runtime reads both. The fields are appended, so the C ABI and
+unchanged. This runtime reads both and refuses anything newer: the file does not
+load, and the reason names both versions and says to update the runtime. The fields are appended, so the C ABI and
 the wasm API are unchanged. `DrawOrder` is a position among siblings (the other
 children of the same group, or the other root nodes), never a scene-wide
 z-index. Evidence: `engine/kineto_engine/tests/pose_runtime.rs` (host, per

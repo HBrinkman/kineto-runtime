@@ -10,6 +10,7 @@ use kineto_engine::ffi::c::{
     kineto_play, kineto_pointer_moved, kineto_set_bool, kineto_set_trigger,
     kineto_take_fired_audio_events, KinetoPlayerHandle, KinetoStatus,
 };
+use kineto_engine::format;
 
 const SOUNDS: &[u8] = include_bytes!("fixtures/sounds_demo.kvk");
 /// Square `icon` in group `button` at (400,200), Enter and Exit on both.
@@ -130,4 +131,38 @@ fn sounds_nobody_collects_do_not_pile_up() {
     unsafe { kineto_take_fired_audio_events(player, &mut count) };
     assert_eq!(count, 256);
     unsafe { kineto_destroy(player) };
+}
+
+/// `SOUNDS` with another `Document.version` written over the stored one.
+fn sounds_with_version(version: u16) -> Vec<u8> {
+    let mut bytes = SOUNDS.to_vec();
+    let at = |bytes: &[u8], i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]) as usize;
+    let table = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+    let to_vtable = i32::from_le_bytes(bytes[table..table + 4].try_into().unwrap());
+    let vtable = (table as i64 - i64::from(to_vtable)) as usize;
+    let field = at(&bytes, vtable + usize::from(format::Document::VT_VERSION));
+    assert_ne!(field, 0, "the fixture must store its version");
+    bytes[table + field..table + field + 2].copy_from_slice(&version.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn a_file_for_a_newer_runtime_is_refused_with_both_versions() {
+    let newest = format::NEWEST_READABLE_VERSION;
+    let (player, status, reason) = load(&sounds_with_version(newest));
+    assert_eq!(status, KinetoStatus::Ok, "{reason}");
+    unsafe { kineto_destroy(player) };
+
+    for version in [newest + 1, u16::MAX] {
+        let (player, status, reason) = load(&sounds_with_version(version));
+        assert!(player.is_null());
+        assert_eq!(status, KinetoStatus::LoadFailed);
+        assert_eq!(
+            reason,
+            format!(
+                "this .kvk file has version {version}, but this Kineto runtime reads up to \
+                 version {newest}; update the Kineto runtime"
+            )
+        );
+    }
 }

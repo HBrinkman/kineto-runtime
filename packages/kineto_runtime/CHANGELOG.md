@@ -8,6 +8,7 @@ First development pre-release, for testing on real projects and devices.
   documents, advance, play/pause, select animations, state-machine inputs
   (bool, number, trigger), pointer events and hit testing, audio event
   reporting. Every failure is a `KinetoRuntimeException` with a reason.
+- A `.kvk` made for a newer runtime does not load; the reason says to update.
 - `KinetoSounds`: play the sounds an app ships for a document.
 - `KinetoPlayer.asWidget()`: iOS `UiKitView` (Metal), Android `AndroidView`
   (`SurfaceView`), web `HtmlElementView` (Canvas 2D fallback).

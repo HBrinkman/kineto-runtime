@@ -41,6 +41,8 @@ final class KinetoPlayerView extends StatefulWidget {
   final KinetoSounds? sounds;
 
   @override
+  // Only picks the state class for this platform.
   State<KinetoPlayerView> createState() =>
+      // ignore: no_logic_in_create_state
       platform.createKinetoPlayerViewState();
 }
