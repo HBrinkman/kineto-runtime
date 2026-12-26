@@ -39,7 +39,7 @@ final class KinetoPlayerViewControllerTests: XCTestCase {
         controller.view.layoutIfNeeded()
         // The GPU starts in the background, for as long as a busy machine needs.
         #if targetEnvironment(simulator)
-        runMainLoop { controller.lastError != nil }
+        runMainLoop { rendererLabel(in: controller) != nil }
         #endif
         // The display link renders a few frames; none of them may abort.
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
