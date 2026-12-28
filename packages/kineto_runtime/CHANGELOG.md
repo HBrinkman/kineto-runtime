@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-dev.2
+## 0.1.0-dev.2 (2026-12-28)
 
 Flutter web now shows only the animation and reacts to touch. In 0.1.0-dev.1 it
 drew a status panel around it and ignored the pointer.

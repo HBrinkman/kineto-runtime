@@ -1,6 +1,6 @@
 # Platform support
 
-**Status: pre-release source evidence.** The matrix below is historical test evidence, not proof of registry publication or current physical-device support. See [README](../README.md) for the 2026-12-01 distribution check. The only physical-device evidence is the iPad runs [below](#device-runs).
+**Status: pre-release source evidence.** The matrix below is historical test evidence, not proof of registry publication or current physical-device support. See [Published versions](RELEASING.md#published-versions) for what is on a registry. The only physical-device evidence is the iPad runs [below](#device-runs).
 
 ## Evidence levels
 
