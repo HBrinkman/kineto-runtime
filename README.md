@@ -9,8 +9,9 @@ this repository contains only the runtime.
 
 ## Status
 
-**Pre-release.** The source is at version 0.1.0-dev.2. The Swift package was tested
-on one iPad; Android, Flutter and web have not been tested on a physical device.
+**Pre-release.** The source is at version 0.1.0-dev.2. The Swift and
+Flutter packages were tested on one iPad; Android and web have not been tested on a
+physical device.
 Only the Flutter package is published, as a pre-release on
 [pub.dev](https://pub.dev/packages/kineto_runtime); check there which version is the
 latest. Use everything else from a clone (see below).

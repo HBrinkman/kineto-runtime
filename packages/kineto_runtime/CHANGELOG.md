@@ -43,8 +43,8 @@ Fixed:
   device that is set up on a background thread.
 - An internal engine error stops the player that hit it, not the app.
 
-This package has not been tested on a physical device yet. The engine it shares
-with the Swift package was, on one iPad.
+The example was tested on one iPad: animations, touch and sound. Android and web
+have not been tested on a physical device yet.
 
 ## 0.1.0-dev.1 (2026-11-11)
 
