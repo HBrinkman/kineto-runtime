@@ -23,7 +23,10 @@
 
 import PackageDescription
 
-let releasedBinary: (url: String, checksum: String)? = nil
+let releasedBinary: (url: String, checksum: String)? = (
+    url: "https://github.com/HBrinkman/kineto-runtime/releases/download/0.1.0-dev.2/KinetoRuntimeC.xcframework.zip",
+    checksum: "d84fa729b729035cbbe0af1431db7ec34af58127035db5579702d14278c6a198"
+)
 
 let swiftRoot = "runtimes/swift/KinetoRuntime"
 
