@@ -139,7 +139,8 @@ signing, then `tool/check_runtime_symbols.sh` on `Runner`), and `ios-sim`
 2. `scripts/package_flutter.sh --build` and `tool/test_flutter_consumer.sh` on
    a clean checkout of that commit. Read `pub-dry-run.txt`.
 3. Record device evidence for each platform (see
-   `docs/PLATFORM_SUPPORT.md`): nothing has been run on hardware yet.
+   `docs/PLATFORM_SUPPORT.md`): so far only the
+   Swift package has run on hardware, not this one.
 4. `cd build/dist/flutter/kineto_runtime && GIT_CEILING_DIRECTORIES="$PWD/.." dart pub publish`
    (without the variable, pub sees the staged copy as ignored by this
    repository's Git and finds no files). **A published

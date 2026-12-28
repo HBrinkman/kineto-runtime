@@ -7,8 +7,9 @@ The engine is written in Rust; this package calls its C ABI through
 
 **Pre-release.** The API may still change. See the
 [platform support matrix](https://github.com/HBrinkman/kineto-runtime/blob/main/docs/PLATFORM_SUPPORT.md)
-for what has been verified on which platform, and how. No platform has been
-tested on physical hardware yet.
+for what has been verified on which platform, and how. This package has not
+been tested on a physical device yet; the engine it shares with the Swift package
+was, on one iPad.
 
 ## Platforms
 
