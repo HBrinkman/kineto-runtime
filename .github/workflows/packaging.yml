@@ -1,7 +1,7 @@
 name: packaging
 
-# Builds the distributable Swift and Flutter packages, validates them, builds
-# clean consumer apps and the example apps against them, and runs the Swift
+# Builds the distributable Swift, Flutter and Android packages, validates them,
+# builds clean consumer apps and the example apps against them, and runs the Swift
 # unit tests on an iOS simulator. Never publishes, uploads a release,
 # signs, or deploys to a device. The staged packages are kept as workflow
 # artifacts for review only.
@@ -154,6 +154,12 @@ jobs:
         working-directory: runtimes/android
         run: ./gradlew --no-daemon :KinetoRuntime:assembleRelease :sample:assembleDebug
 
+      - name: Android package (Maven bundle contents, unsigned)
+        run: scripts/package_android.sh
+
+      - name: Android consumer app (debug, and release with R8)
+        run: tool/test_android_consumer.sh
+
       - name: Flutter example app (web, apk, iOS)
         working-directory: packages/kineto_runtime/example
         run: |
@@ -179,5 +185,7 @@ jobs:
             build/dist/swift/KinetoRuntimeC.xcframework.zip.checksum
             build/dist/swift/SHA256SUMS
             build/dist/swift/build-info.json
+            build/dist/android/build-info.json
+            build/dist/android/repository
             build/dist/flutter/pub-dry-run.txt
             build/dist/flutter/kineto_runtime/BUILD_INFO.json
