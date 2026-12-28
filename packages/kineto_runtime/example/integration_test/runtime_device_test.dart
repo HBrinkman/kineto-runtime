@@ -187,8 +187,17 @@ void main() {
   testWidgets('diagnostics name the platform path and report its state', (tester) async {
     final player = await KinetoPlayer.loadAsset('assets/sample.kvk');
     addTearDown(player.dispose);
-    await tester.pumpWidget(MaterialApp(home: player.asWidget()));
+    final errors = <KinetoRuntimeException>[];
+    await tester.pumpWidget(
+      MaterialApp(home: KinetoPlayerView(player: player, onError: errors.add)),
+    );
     await tester.pump(const Duration(seconds: 1));
+    if (const bool.fromEnvironment('KINETO_NO_GPU')) {
+      // The surface is made in the background; how long that takes varies.
+      for (var i = 0; errors.isEmpty && i < 200; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
     final diagnostics = player.diagnostics();
     expect(diagnostics.platform, Platform.operatingSystem);
     expect(diagnostics.renderer, contains(Platform.isAndroid ? 'Android' : 'iOS'));
@@ -199,8 +208,10 @@ void main() {
       // The iOS simulator lacks the indirect execution vello needs. The view has
       // to report that rather than take the app down.
       expect(diagnostics.lastError, contains('INDIRECT_EXECUTION'));
+      expect(errors.single.message, contains('INDIRECT_EXECUTION'));
     } else {
       expect(diagnostics.lastError, isNull);
+      expect(errors, isEmpty);
     }
     await tester.pumpWidget(const SizedBox());
   });

@@ -258,4 +258,100 @@ class KinetoAudioTest {
         timeline.sync(listOf(clip("a", 0.3)))
         assertEquals(setOf("a"), timeline.activeTrackIds)
     }
+
+    // ── Opening off the main thread ────────────────────────────────────────────
+
+    /** Files open when the test says so, and time is what it says. */
+    private inner class SlowFactory : KinetoSoundFactory {
+        val opening = mutableListOf<() -> Unit>()
+        val made = mutableListOf<FakeSound>()
+        var opens = true
+        var now = 0.0
+
+        override fun makeSound(source: KinetoSoundSource): KinetoSound = OpeningSound(
+            open = { if (opens) FakeSound(source).also { made += it } else null },
+            worker = { opening += it },
+            main = { it() },
+            clock = { now },
+        )
+
+        fun finishOpening() = opening.toList().also { opening.clear() }.forEach { it() }
+    }
+
+    @Test
+    fun `a firing returns before its file is open and is heard after`() {
+        val slow = SlowFactory()
+        val director = KinetoAudioDirector(
+            listOf(click), KinetoAudioLibrary().bindEventId(click.id, clickFile), slow,
+        )
+        assertEquals(1, director.play(listOf(click.id)))
+        director.collectFinished()
+        assertEquals(1, director.activeSoundCount)
+        assertTrue(slow.made.isEmpty())
+
+        slow.now = 0.3
+        slow.finishOpening()
+        assertEquals(1, slow.made.single().plays)
+        assertTrue("a one-shot starts at its beginning", slow.made.single().seeks.isEmpty())
+    }
+
+    @Test
+    fun `a sound stopped while its file opens is never heard`() {
+        val slow = SlowFactory()
+        val director = KinetoAudioDirector(
+            listOf(click), KinetoAudioLibrary().bindEventId(click.id, clickFile), slow,
+        )
+        director.play(listOf(click.id))
+        director.stopAll()
+        slow.finishOpening()
+        assertEquals(0, slow.made.single().plays)
+        assertEquals("the opened file is released", 1, slow.made.single().stops)
+    }
+
+    @Test
+    fun `a file that does not open is reported once`() {
+        val slow = SlowFactory().apply { opens = false }
+        val misses = mutableListOf<KinetoAudioDirector.Miss>()
+        val director = KinetoAudioDirector(
+            listOf(click), KinetoAudioLibrary().bindEventId(click.id, clickFile), slow,
+        ).apply { onMiss = { misses += it } }
+        director.play(listOf(click.id))
+        slow.finishOpening()
+        repeat(3) { director.collectFinished() }
+        assertEquals(listOf(KinetoAudioDirector.Miss.Unplayable(click, clickFile)), misses)
+        assertEquals(0, director.activeSoundCount)
+    }
+
+    @Test
+    fun `a timeline clip joins where the playhead is once its file is open`() {
+        val slow = SlowFactory()
+        val timeline = KinetoTimelineAudio(
+            KinetoAudioLibrary().bindSourceName("song.wav", clickFile), slow,
+        )
+        fun clip(at: Double) = KinetoPlayer.ActiveAudioClip("track", "asset", "song.wav", at, 0.5)
+        timeline.sync(listOf(clip(2.0)))
+        slow.now = 0.25
+        timeline.sync(listOf(clip(2.25)))
+        assertEquals(1, slow.opening.size)
+        slow.finishOpening()
+        val sound = slow.made.single()
+        assertEquals(listOf(2.25), sound.seeks)
+        assertEquals(0.5, sound.volume!!, 0.0)
+        assertEquals(1, sound.plays)
+    }
+
+    @Test
+    fun `a timeline clip whose file does not open is not tried every frame`() {
+        val slow = SlowFactory().apply { opens = false }
+        var missing = 0
+        val timeline = KinetoTimelineAudio(
+            KinetoAudioLibrary().bindSourceName("song.wav", clickFile), slow,
+        ).apply { onMissingFile = { missing += 1 } }
+        val clip = KinetoPlayer.ActiveAudioClip("track", "asset", "song.wav", 0.0, 1.0)
+        timeline.sync(listOf(clip))
+        slow.finishOpening()
+        repeat(5) { timeline.sync(listOf(clip)) }
+        assertEquals(1, missing)
+        assertTrue(slow.opening.isEmpty())
+    }
 }

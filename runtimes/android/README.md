@@ -83,15 +83,19 @@ To play sounds another way, collect them with `takeFiredAudioEvents()` instead.
 
 ## When something fails
 
-A failure stops playback and is shown over the surface and in `view.lastError`. The
-app keeps running. Engine details go to logcat under the tag `kineto`.
+A failure stops playback and is shown over the surface and in `view.lastError`;
+`view.onError` is called once for each. The app keeps running. Engine details go to logcat under the tag `kineto`.
 
 A device whose Vulkan driver cannot run the renderer's shaders reports this way
 rather than crashing. There is no fallback renderer.
 
 ## Known limits
 
-- A transparent document shows black: `SurfaceView` is opaque here.
-- The first surface builds its GPU pipelines on the main thread. The cost on real
-  devices is unmeasured.
+- A document without an opaque background draws on a `TextureView`, so what is behind
+  the view shows through. That costs more than the `SurfaceView` an opaque document
+  gets, and needs a hardware accelerated window (the default).
+- The first surface in a process compiles GPU pipelines, on a background thread. The
+  time that takes on real devices is unmeasured.
+- A sound's file is opened on a background thread, so its first play starts a moment
+  after the event.
 - No stale-library check: rerun `build_runtime_android.sh` after engine changes.

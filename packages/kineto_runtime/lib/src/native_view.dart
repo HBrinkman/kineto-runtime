@@ -19,6 +19,7 @@ final class KinetoPlayerView extends StatefulWidget {
     required this.player,
     this.autoplay = true,
     this.onPointerEvent,
+    this.onError,
     this.sounds,
   });
 
@@ -35,6 +36,11 @@ final class KinetoPlayerView extends StatefulWidget {
   /// With the number of listeners a touch fired. Without [sounds], play what a
   /// touch fired from here, see [KinetoPlayer.takeFiredAudioEvents].
   final void Function(KinetoPointerEvent event, int fired)? onPointerEvent;
+
+  /// Called when drawing or advancing starts to fail, and when the reason
+  /// changes: show a still image instead, for example. The view also shows a
+  /// message of its own.
+  final void Function(KinetoRuntimeException error)? onError;
 
   /// The files to play for the document's sounds. Null plays nothing and leaves
   /// every firing to the app.

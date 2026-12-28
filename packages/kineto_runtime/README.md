@@ -58,13 +58,17 @@ player.dispose();
 
 `KinetoPlayer.loadBytesAsync(bytes)` loads from memory on every platform.
 Calls throw a `KinetoRuntimeException` with a `status` and the engine's reason.
+`KinetoPlayerView(onError:)` tells the app when drawing or advancing fails.
 A number input takes the value its author chose; only a property bound to it is
 limited to 0 to 1.
 
 A `.kvk` names its sounds and carries none. Ship the files as assets:
 
 ```dart
-player.asWidget(sounds: KinetoSounds.fromAssets(['assets/sounds/pop.wav']));
+KinetoPlayerView(
+  player: player,
+  sounds: KinetoSounds.fromAssets(['assets/sounds/pop.wav']),
+);
 ```
 
 On iOS the package leaves the app's audio session alone. Pass
@@ -77,7 +81,8 @@ The `example/` app plays a bundled document.
 
 - The iOS simulator cannot draw with this renderer (it lacks the indirect
   execution vello needs): logic, touch and lifecycle run, pixels do not.
-- Android: a transparent document shows black (`SurfaceView` is opaque).
+- Android: a document without an opaque background draws on a `TextureView`, which
+  costs more than the `SurfaceView` an opaque one gets.
 - Web: rendering uses Canvas 2D. `KinetoPlayer.loadBytes` cannot work there,
   because the engine loads asynchronously; use `loadBytesAsync` or `loadAsset`.
 

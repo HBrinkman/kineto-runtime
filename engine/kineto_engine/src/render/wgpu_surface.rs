@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use vello::peniko::color::palette;
-use vello::wgpu::util::TextureBlitter;
+use vello::wgpu::util::{TextureBlitter, TextureBlitterBuilder};
 use vello::wgpu::{SurfaceConfiguration, Texture, TextureFormat, TextureUsages, TextureView};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions};
 
@@ -224,7 +224,7 @@ impl Gpu {
         let mut blitters = self.blitters.lock().unwrap_or_else(PoisonError::into_inner);
         blitters
             .entry(format)
-            .or_insert_with(|| Arc::new(TextureBlitter::new(&self.device, format)))
+            .or_insert_with(|| Arc::new(premultiplying_blitter(&self.device, format)))
             .clone()
     }
 
@@ -352,14 +352,31 @@ async fn request_adapter(
     Err(vello::Error::NoCompatibleDevice)
 }
 
+/// A copy that multiplies colour by alpha on the way. vello writes straight
+/// alpha and the system composites premultiplied, so a plain copy shows every
+/// soft edge and translucent fill over the app too light.
+fn premultiplying_blitter(device: &vello::wgpu::Device, format: TextureFormat) -> TextureBlitter {
+    use vello::wgpu::{BlendComponent, BlendFactor, BlendOperation, BlendState};
+    TextureBlitterBuilder::new(device, format)
+        .blend_state(BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::SrcAlpha,
+                dst_factor: BlendFactor::Zero,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::REPLACE,
+        })
+        .build()
+}
+
 /// The first compositing mode that keeps the surface's alpha (ADR-0011).
 ///
 /// `Auto` resolves to `Opaque` where offered, and on Metal that overrides the
 /// host's `isOpaque = false`: a translucent background clear would show as a
 /// darkened opaque colour and a transparent one as black. Metal's non-opaque
 /// mode is named `PostMultiplied`, but it only clears the layer's opaque flag;
-/// the pixels stay as vello wrote them (premultiplied), which is what Core
-/// Animation composites.
+/// the pixels stay as [`premultiplying_blitter`] wrote them, which is what
+/// Core Animation composites.
 fn preferred_alpha_mode(
     available: &[vello::wgpu::CompositeAlphaMode],
 ) -> vello::wgpu::CompositeAlphaMode {
@@ -688,5 +705,63 @@ mod tests {
 
         // Act / Assert
         assert!(require_vello_downlevel_flags(flags).is_ok());
+    }
+
+    /// A half-transparent red has to reach the screen as half red, or it shows
+    /// too light over the app.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn should_hand_the_system_premultiplied_pixels() {
+        use vello::wgpu::*;
+        let gpu = Gpu::shared().expect("a GPU");
+        let texture = |usage| {
+            gpu.device.create_texture(&TextureDescriptor {
+                label: None,
+                size: Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let drawn = texture(TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING);
+        let screen = texture(TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC);
+        gpu.queue.write_texture(
+            drawn.as_image_copy(),
+            &[255, 0, 0, 128],
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: None },
+            drawn.size(),
+        );
+        let read = gpu.device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        gpu.blitter(TextureFormat::Rgba8Unorm).copy(
+            &gpu.device,
+            &mut encoder,
+            &drawn.create_view(&Default::default()),
+            &screen.create_view(&Default::default()),
+        );
+        encoder.copy_texture_to_buffer(
+            screen.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &read,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            screen.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        read.slice(..).map_async(MapMode::Read, |result| result.unwrap());
+        gpu.device.poll(PollType::wait_indefinitely()).unwrap();
+        assert_eq!(read.slice(..).get_mapped_range()[..4], [128, 0, 0, 128]);
     }
 }

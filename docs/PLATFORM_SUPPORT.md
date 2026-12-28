@@ -78,7 +78,8 @@ Evidence: `engine/kineto_engine/tests/untrusted_files.rs` and `mutated_files.rs`
   and Android packages play them with `KinetoAudioDirector`, the Flutter view
   with `sounds:`. Plain web reports which sound fired and leaves playback to
   the page. Playback was not listened to on a device.
-- Android: a transparent document shows black (`SurfaceView` is opaque).
+- Android: a document without an opaque background draws on a `TextureView`, which
+  costs more than the `SurfaceView` an opaque one gets.
 - The first native view in a process compiles GPU pipelines, on a background
   thread; the animation appears when that is done. The time it takes on real
   devices is unmeasured. Later views reuse the result.

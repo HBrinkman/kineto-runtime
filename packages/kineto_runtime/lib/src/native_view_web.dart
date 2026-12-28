@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
@@ -108,6 +109,16 @@ final class _KinetoPlayerViewState extends State<KinetoPlayerView>
     _attached = false;
     _canvas = null;
     setState(() => _error = error.toString());
+    // Later: this can run while widgets are being built, and the app may well
+    // rebuild in answer.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      widget.onError?.call(
+        error is KinetoRuntimeException
+            ? error
+            : KinetoRuntimeException(KinetoStatus.renderFailed, '$error'),
+      );
+    });
     _updateLoop();
   }
 

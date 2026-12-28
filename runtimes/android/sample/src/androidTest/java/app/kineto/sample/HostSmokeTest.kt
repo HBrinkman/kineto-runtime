@@ -9,11 +9,14 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import app.kineto.runtime.KinetoPlayer
 import app.kineto.runtime.KinetoPlayerView
 import org.junit.Assert.assertEquals
@@ -41,18 +44,46 @@ class HostSmokeTest {
         return ActivityScenario.launch(intent)
     }
 
+    /** Closing waits for an idle main thread, so the animation is stopped first. */
+    private fun inApp(
+        asset: String = MainActivity.DEFAULT_ASSET,
+        test: (ActivityScenario<MainActivity>) -> Unit,
+    ) = launch(asset).use { scenario ->
+        try {
+            test(scenario)
+        } finally {
+            scenario.onMain { it.playerView.autoplay = false }
+        }
+    }
+
+    /**
+     * [ActivityScenario.onActivity] first waits for an idle main thread, which a playing
+     * animation never gives on an emulator slower than its own display.
+     */
+    private fun ActivityScenario<MainActivity>.onMain(block: (MainActivity) -> Unit) =
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            block(
+                ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().single(),
+            )
+        }
+
     private fun ActivityScenario<MainActivity>.playerView(): KinetoPlayerView {
         lateinit var view: KinetoPlayerView
-        onActivity { view = it.playerView }
+        onMain { view = it.playerView }
         return view
     }
 
-    private fun KinetoPlayerView.surfaceView(): SurfaceView =
-        (0 until childCount).map(::getChildAt).filterIsInstance<SurfaceView>().single()
 
     /** What the compositor shows for the surface, or null while it has no buffer yet. */
     private fun capture(view: KinetoPlayerView): Bitmap? {
-        val surface = view.surfaceView()
+        val canvas = view.getChildAt(0)
+        if (canvas is TextureView) {
+            var shown: Bitmap? = null
+            instrumentation.runOnMainSync { if (canvas.isAvailable) shown = canvas.bitmap }
+            return shown
+        }
+        val surface = canvas as SurfaceView
         if (surface.width == 0 || surface.height == 0 || !surface.holder.surface.isValid) return null
         val bitmap = Bitmap.createBitmap(surface.width, surface.height, Bitmap.Config.ARGB_8888)
         val thread = HandlerThread("pixel-copy").apply { start() }
@@ -102,7 +133,7 @@ class HostSmokeTest {
 
     @Test
     fun anExportedDocumentReachesTheScreen() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val frame = waitForContent(scenario.playerView())
             // The fixture's tappable shape covers the middle of the document, and
             // the document is fitted to the surface. Middle is artwork, corner is not.
@@ -115,7 +146,7 @@ class HostSmokeTest {
     @Test
     fun aRunningAnimationChangesThePixels() {
         // Four balls cross the document, over and over.
-        launch("gallery/motion.kvk").use { scenario ->
+        inApp("gallery/motion.kvk") { scenario ->
             val view = scenario.playerView()
             assertTrue("the frame never changed in 5s", frameChanges(view, waitForContent(view)))
         }
@@ -125,7 +156,7 @@ class HostSmokeTest {
     fun aDocumentWithNothingMovingKeepsItsPixels() {
         // The control for the test above: without it, a frame "changing" could
         // be capture noise rather than animation.
-        launch("rig_parity.kvk").use { scenario ->
+        inApp("rig_parity.kvk") { scenario ->
             val view = scenario.playerView()
             SystemClock.sleep(3_000)
             val first = capture(view) ?: throw AssertionError("no frame")
@@ -145,13 +176,13 @@ class HostSmokeTest {
 
     @Test
     fun aTapOnTheArtworkFiresItsListener() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             waitForContent(view)
             // The player runs on the main thread's frame loop, so drain what it
             // has already reported before the tap we are measuring.
             lateinit var player: KinetoPlayer
-            scenario.onActivity {
+            scenario.onMain {
                 player = it.player!!
                 // The sample's audio director takes every fired event to play it.
                 // Detach it so the event is still there to read.
@@ -167,11 +198,11 @@ class HostSmokeTest {
 
     @Test
     fun aTapBesideTheArtworkFiresNothing() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             waitForContent(view)
             lateinit var player: KinetoPlayer
-            scenario.onActivity {
+            scenario.onMain {
                 player = it.player!!
                 it.playerView.audio = null
             }
@@ -185,10 +216,12 @@ class HostSmokeTest {
 
     @Test
     fun theSurfaceComesBackAfterTheAppIsBackgrounded() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             waitForContent(view)
 
+            // Changing state waits for an idle main thread, like closing does.
+            scenario.onMain { it.playerView.autoplay = false }
             scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
             SystemClock.sleep(500)
             scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
@@ -199,19 +232,20 @@ class HostSmokeTest {
 
     @Test
     fun recreatingTheActivityLeavesAWorkingPlayer() {
-        launch().use { scenario ->
+        inApp { scenario ->
             waitForContent(scenario.playerView())
+            scenario.onMain { it.playerView.autoplay = false }
             scenario.recreate()
             waitForContent(scenario.playerView())
             lateinit var name: String
-            scenario.onActivity { name = it.player!!.stateMachines().single().id }
+            scenario.onMain { name = it.player!!.stateMachines().single().id }
             assertEquals("machine-button", name)
         }
     }
 
     @Test
     fun aResizeRedrawsAtTheNewSize() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             val before = waitForContent(view)
             instrumentation.runOnMainSync {
@@ -235,21 +269,21 @@ class HostSmokeTest {
 
     @Test
     fun closingThePlayerUnderAViewStopsDrawingWithoutACrash() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             waitForContent(view)
-            scenario.onActivity { it.player!!.close() }
+            scenario.onMain { it.player!!.close() }
             SystemClock.sleep(500)
             // Touch on a closed player must not throw out of the view tree.
             tap(view, view.width / 2f, view.height / 2f)
             SystemClock.sleep(200)
-            scenario.onActivity { assertTrue(it.player!!.isClosed) }
+            scenario.onMain { assertTrue(it.player!!.isClosed) }
         }
     }
 
     @Test
     fun theViewReportsTheListenerAndKeepsTheFrameCallbackGoing() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             waitForContent(view)
             val fired = mutableListOf<Pair<KinetoPlayer.PointerEvent, Int>>()
@@ -270,7 +304,7 @@ class HostSmokeTest {
 
     @Test
     fun aCancelledTouchReleasesThePointer() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             waitForContent(view)
             val fired = mutableListOf<KinetoPlayer.PointerEvent>()
@@ -300,11 +334,11 @@ class HostSmokeTest {
 
     @Test
     fun aClosedPlayerIsReportedAndStopsTheFrameLoop() {
-        launch().use { scenario ->
+        inApp { scenario ->
             val view = scenario.playerView()
             waitForContent(view)
             val frames = java.util.concurrent.atomic.AtomicInteger()
-            scenario.onActivity {
+            scenario.onMain {
                 view.onFrame = { frames.incrementAndGet() }
                 it.player!!.close()
             }
@@ -320,8 +354,8 @@ class HostSmokeTest {
 
     @Test
     fun aDocumentThatIsNotOneSaysSoInTheHost() {
-        launch("does-not-exist.kvk").use { scenario ->
-            scenario.onActivity {
+        inApp("does-not-exist.kvk") { scenario ->
+            scenario.onMain {
                 assertTrue(it.status.text.toString(), it.status.text.startsWith("Unable to"))
                 assertEquals(null, it.player)
                 assertFalse(it.isFinishing)

@@ -7,9 +7,12 @@ import UIKit
 public class KinetoRuntimePlugin: NSObject, FlutterPlugin {
     public static func register(with registrar: FlutterPluginRegistrar) {
         registrar.register(
-            KinetoRuntimePlayerFactory(assetPath: { key in
-                Bundle.main.path(forResource: registrar.lookupKey(forAsset: key), ofType: nil)
-            }),
+            KinetoRuntimePlayerFactory(
+                messenger: registrar.messenger(),
+                assetPath: { key in
+                    Bundle.main.path(forResource: registrar.lookupKey(forAsset: key), ofType: nil)
+                }
+            ),
             withId: "kineto/runtime_player"
         )
     }
@@ -19,7 +22,10 @@ private final class KinetoRuntimePlayerFactory: NSObject, FlutterPlatformViewFac
     /// Where a Flutter asset key lives in the app bundle.
     private let assetPath: (String) -> String?
 
-    init(assetPath: @escaping (String) -> String?) {
+    private let messenger: FlutterBinaryMessenger
+
+    init(messenger: FlutterBinaryMessenger, assetPath: @escaping (String) -> String?) {
+        self.messenger = messenger
         self.assetPath = assetPath
     }
 
@@ -28,7 +34,15 @@ private final class KinetoRuntimePlayerFactory: NSObject, FlutterPlatformViewFac
         viewIdentifier viewId: Int64,
         arguments args: Any?
     ) -> FlutterPlatformView {
-        KinetoRuntimePlatformView(frame: frame, arguments: args, assetPath: assetPath)
+        KinetoRuntimePlatformView(
+            frame: frame,
+            arguments: args,
+            reports: FlutterMethodChannel(
+                name: "kineto/runtime_player/\(viewId)",
+                binaryMessenger: messenger
+            ),
+            assetPath: assetPath
+        )
     }
 
     func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
@@ -39,7 +53,12 @@ private final class KinetoRuntimePlayerFactory: NSObject, FlutterPlatformViewFac
 private final class KinetoRuntimePlatformView: NSObject, FlutterPlatformView {
     private let hostView: KinetoRuntimeMetalHostView
 
-    init(frame: CGRect, arguments args: Any?, assetPath: @escaping (String) -> String?) {
+    init(
+        frame: CGRect,
+        arguments args: Any?,
+        reports: FlutterMethodChannel,
+        assetPath: @escaping (String) -> String?
+    ) {
         let config = KinetoRuntimePlatformView.parseConfig(args)
         hostView = KinetoRuntimeMetalHostView(
             frame: frame,
@@ -47,6 +66,12 @@ private final class KinetoRuntimePlatformView: NSObject, FlutterPlatformView {
             autoplay: config.autoplay
         )
         super.init()
+        hostView.onError = { status, message in
+            reports.invokeMethod(
+                "error",
+                arguments: ["status": Int(status.rawValue), "message": message]
+            )
+        }
         if let handle = config.handle,
            let sounds = (args as? [String: Any])?["sounds"] as? [String: Any] {
             hostView.attachSounds(
@@ -80,6 +105,11 @@ private final class KinetoRuntimeMetalHostView: UIView {
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval?
     private var lastLoggedFailure: String?
+    /// What stops playback now, so that each failure is reported once and one
+    /// that comes back after a good frame is reported again.
+    private var currentFailure: String?
+    /// Called when drawing or advancing starts to fail, and when the reason changes.
+    var onError: ((KinetoStatus, String) -> Void)?
     private var isPreparingSurface = false
     private var hasSurfaceFailed = false
     private var sounds: KinetoRuntimeSounds?
@@ -250,6 +280,7 @@ private final class KinetoRuntimeMetalHostView: UIView {
         if succeeded && rendered {
             // A failure that passed is not left standing over a playing animation.
             errorLabel.isHidden = true
+            currentFailure = nil
         }
     }
 
@@ -265,6 +296,7 @@ private final class KinetoRuntimeMetalHostView: UIView {
         let message = kineto_last_error_message(playerHandle).map(String.init(cString:)) ?? ""
         showError("Kineto runtime \(operation) failed")
         let failure = "\(operation):\(status.rawValue):\(message)"
+        report(failure, status: status, message: message)
         if failure != lastLoggedFailure {
             lastLoggedFailure = failure
             NSLog("KinetoRuntime \(operation) failed (\(status.rawValue)): \(message)")
@@ -279,11 +311,18 @@ private final class KinetoRuntimeMetalHostView: UIView {
         let message = kineto_surface_last_error_message().map(String.init(cString:)) ?? ""
         showError("Kineto renderer unavailable\n\(message)")
         let failure = "surface_\(operation):\(status.rawValue):\(message)"
+        report(failure, status: status, message: message)
         guard failure != lastLoggedFailure else {
             return
         }
         lastLoggedFailure = failure
         NSLog("KinetoRuntime surface_\(operation) failed (\(status.rawValue)): \(message)")
+    }
+
+    private func report(_ failure: String, status: KinetoStatus, message: String) {
+        guard failure != currentFailure else { return }
+        currentFailure = failure
+        onError?(status, message)
     }
 
     private func showError(_ message: String) {
