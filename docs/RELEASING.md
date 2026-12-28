@@ -1,6 +1,6 @@
 # Packaging and releasing
 
-**Distribution must be verified per channel.** Checked on 2026-12-28: pub.dev has `kineto_runtime` 0.1.0-dev.1 (published 2026-11-11, built from `57d7f2f`), and GitHub Releases and npm have nothing. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
+**Distribution must be verified per channel.** Checked on 2026-12-28: pub.dev has `kineto_runtime` 0.1.0-dev.1 and 0.1.0-dev.2 (see [Published versions](#published-versions)), and GitHub Releases and npm have nothing. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
 and checked, and the steps a release would take. Every step that publishes
 something is manual, needs the accounts listed at the end, and cannot be done
 by CI.
@@ -166,3 +166,10 @@ signing, then `tool/check_runtime_symbols.sh` on `Runner`), and `ios-sim`
 ## Distribution evidence checklist
 
 For each version record registry URL, package version, commit/tag, artifact hash, date checked, fresh-consumer install/build result, platform runtime result and limitations. Separate Flutter pub.dev, Swift GitHub binary/tag, Android distribution and Web integration. A staged package or successful build is not publication or device playback. Update README and platform matrix only when the corresponding evidence exists. No registry or package release action is part of this documentation change.
+
+## Published versions
+
+| Package | Version | Published | Source commit | Archive SHA-256 | Checks |
+| --- | --- | --- | --- | --- | --- |
+| [`kineto_runtime`](https://pub.dev/packages/kineto_runtime) (pub.dev) | 0.1.0-dev.2 | 2026-12-28 | `5021dee` | `7293ad67eb1241a0ed4805b1bf049ce3255a50e401bf67b1b7901daf264e4c80` | The downloaded archive has the staged package's files. A new app that depends on it by version builds for web and Android (build only). The same app on the staged package drew and reacted to touch on an Android 16 emulator and in Chromium. iOS: consumer builds of the staged package |
+| `kineto_runtime` (pub.dev) | 0.1.0-dev.1 | 2026-11-11 | `57d7f2f` | `3017d42fb63dfee42c49653657f7b2ff7a59e1bc687fd88178c1bb927bc68de9` | Not recorded here |
