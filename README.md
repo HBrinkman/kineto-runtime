@@ -12,9 +12,10 @@ this repository contains only the runtime.
 **Pre-release.** The source is at version 0.1.0-dev.2. The Swift and
 Flutter packages were tested on one iPad; Android and web have not been tested on a
 physical device.
-Only the Flutter package is published, as a pre-release on
-[pub.dev](https://pub.dev/packages/kineto_runtime); check there which version is the
-latest. Use everything else from a clone (see below).
+Two packages are published, both as a pre-release: Flutter on
+[pub.dev](https://pub.dev/packages/kineto_runtime), and Swift as a
+[GitHub release](https://github.com/HBrinkman/kineto-runtime/releases); check there
+which version is the latest. Use Android and web from a clone (see below).
 
 Use [platform support](docs/PLATFORM_SUPPORT.md) for evidence levels, not a marketing support claim. See [releasing](docs/RELEASING.md) for package staging and distribution verification. APIs may change.
 
@@ -45,16 +46,16 @@ scripts/bootstrap.sh test    # engine, web and Flutter host checks
 
 Install paths, in short:
 
-- **iOS (Swift):** build the libraries (`scripts/bootstrap.sh ios`), then add
-  the clone's root as a *local* package (`.package(path:)`). A `.package(url:)`
-  dependency resolves but cannot link until a release publishes the
-  XCFramework zip: the binaries are not in Git.
+- **iOS (Swift):** in Xcode, *File > Add Package Dependencies…*, enter
+  `https://github.com/HBrinkman/kineto-runtime.git` and pick *Exact Version*
+  `0.1.0-dev.2`. The engine is downloaded prebuilt. Depend on a release tag, not on
+  `main` or a commit: the binaries are not in Git, so those do not link.
 - **Android:** build the libraries (`scripts/bootstrap.sh android`), then
   include `runtimes/android/KinetoRuntime` as a Gradle module.
-- **Flutter:** path dependency on `packages/kineto_runtime` in a clone with
-  native libraries built. A Git dependency (`path: packages/kineto_runtime`)
-  works for the Dart API and web only. The publishable package, with the
-  libraries bundled, is staged by `scripts/package_flutter.sh`.
+- **Flutter:** `kineto_runtime: 0.1.0-dev.2` from pub.dev, with the engine
+  bundled. To use the source, add a path dependency on `packages/kineto_runtime` in
+  a clone with native libraries built; a Git dependency works for the Dart API
+  and web only.
 - **Web:** the committed `runtimes/web` package, via a file dependency or a
   copy.
 
