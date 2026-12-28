@@ -30,7 +30,12 @@ left alone unless you call `KinetoAudioSession.activatePlayback()`.
 The iOS simulator cannot run the renderer: logic and touch work there, drawing
 does not.
 
-## Build it
+## Install it
+
+Add `https://github.com/HBrinkman/kineto-runtime.git` in Xcode with *Exact Version*
+`0.1.0-dev.2`. The engine comes prebuilt with the release.
+
+## Build it from source
 
 The package links `KinetoRuntimeC.xcframework`, generated from
 `engine/kineto_engine` with `metal-render` enabled for iOS device and simulator.

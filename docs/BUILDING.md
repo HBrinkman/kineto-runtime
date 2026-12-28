@@ -1,9 +1,10 @@
 # Building and installing from source
 
-Only the Flutter package is published, as a pre-release on
-[pub.dev](https://pub.dev/packages/kineto_runtime). There is no CocoaPods trunk,
-Swift Package release, Maven or npm package, and no release tag. Every
-integration below builds from a clone.
+Two packages are published as a pre-release and need no build: Flutter on
+[pub.dev](https://pub.dev/packages/kineto_runtime), and Swift as a
+[GitHub release](https://github.com/HBrinkman/kineto-runtime/releases). There is no
+CocoaPods trunk, Maven or npm package. The integrations below build from a clone,
+unless they say otherwise.
 
 Use a specific commit SHA when you depend on this repository; `main` moves.
 
@@ -54,7 +55,19 @@ silently. The iOS headers, module map and `Info.plist` are committed.
 
 ## Swift Package (iOS)
 
-The repository root has a `Package.swift` (products `KinetoRuntime`, the Swift
+**Released version, no build needed:** in Xcode, *File > Add Package
+Dependencies…*, enter `https://github.com/HBrinkman/kineto-runtime.git` and pick
+*Exact Version* `0.1.0-dev.2`; or from another package:
+
+```swift
+.package(url: "https://github.com/HBrinkman/kineto-runtime.git", exact: "0.1.0-dev.2")
+// target dependency:
+.product(name: "KinetoRuntime", package: "kineto-runtime")
+```
+
+SwiftPM downloads the engine from the GitHub release and checks its checksum.
+
+**From source:** the repository root has a `Package.swift` (products `KinetoRuntime`, the Swift
 API, and `KinetoRuntimeC`, the raw C ABI). Its binary target is the locally
 built `runtimes/swift/KinetoRuntime/Artifacts/KinetoRuntimeC.xcframework`,
 whose static libraries are ignored by Git, so build them first:
@@ -77,9 +90,9 @@ package:
 .product(name: "KinetoRuntime", package: "kineto-runtime")
 ```
 
-A `.package(url:)` dependency on this repository resolves but **does not
-link** until a release sets the manifest's `releasedBinary` to an uploaded,
-checksummed XCFramework zip (none exists yet; see
+A `.package(url:)` dependency on a branch or an ordinary commit resolves but
+**does not link**: only the commit of a release tag sets the manifest's
+`releasedBinary` to the uploaded, checksummed XCFramework zip (see
 [RELEASING.md](RELEASING.md)). `runtimes/swift/KinetoRuntime/Package.swift`
 still works as a local package on its own.
 
@@ -103,7 +116,9 @@ full checkout. `scripts/package_flutter.sh` stages the self-contained,
 publishable package with the libraries bundled; see
 [RELEASING.md](RELEASING.md).
 
-**Recommended:** a path dependency on a clone where you have built the native
+To use the released package, depend on `kineto_runtime: 0.1.0-dev.2` from pub.dev.
+
+**From source:** a path dependency on a clone where you have built the native
 libraries for your targets:
 
 ```yaml

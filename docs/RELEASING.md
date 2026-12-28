@@ -1,6 +1,6 @@
 # Packaging and releasing
 
-**Distribution must be verified per channel.** Checked on 2026-12-28: pub.dev has `kineto_runtime` 0.1.0-dev.1 and 0.1.0-dev.2 (see [Published versions](#published-versions)), and GitHub Releases and npm have nothing. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
+**Distribution must be verified per channel.** Checked on 2026-12-28: pub.dev has `kineto_runtime` 0.1.0-dev.1 and 0.1.0-dev.2 (see [Published versions](#published-versions)), GitHub Releases has the Swift package 0.1.0-dev.2, and npm has nothing. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
 and checked, and the steps a release would take. Every step that publishes
 something is manual, needs the accounts listed at the end, and cannot be done
 by CI.
@@ -72,7 +72,7 @@ and runs `xcodebuild build-for-testing` for `generic/platform=iOS` and
 It links the test bundles and checks the C ABI is in the linked binary. It
 does not run anything.
 
-### Release steps (not yet done)
+### Release steps
 
 The checksum has to be in the tagged commit, so it comes first and the tag last.
 
@@ -93,9 +93,11 @@ The checksum has to be in the tagged commit, so it comes first and the tag last.
    `.package(url: "https://github.com/HBrinkman/kineto-runtime.git", exact: "<version>")`
    and run `tool/test_swift_consumer.sh`-style builds against it.
 
-Until then, `.package(url:)` on this repository resolves but does not link:
-the static libraries are not in Git. Use a clone and `.package(path:)`
-(see `docs/BUILDING.md`).
+   `swift package resolve` can wait on a keychain prompt for github.com; the
+   package is public, so `--disable-keychain` is fine.
+
+A `.package(url:)` dependency on any other commit resolves but does not link:
+the static libraries are not in Git.
 
 ## Flutter
 
@@ -171,5 +173,6 @@ For each version record registry URL, package version, commit/tag, artifact hash
 
 | Package | Version | Published | Source commit | Archive SHA-256 | Checks |
 | --- | --- | --- | --- | --- | --- |
+| [Swift package](https://github.com/HBrinkman/kineto-runtime/releases/tag/0.1.0-dev.2) (GitHub release) | 0.1.0-dev.2 | 2026-12-28 | `4dc4b2a` (tag; engine sources of `a7146a4`) | `d84fa729b729035cbbe0af1431db7ec34af58127035db5579702d14278c6a198` | A new package that depends on the tag by URL downloaded the zip with an empty cache and links for device and simulator (build only) |
 | [`kineto_runtime`](https://pub.dev/packages/kineto_runtime) (pub.dev) | 0.1.0-dev.2 | 2026-12-28 | `5021dee` | `7293ad67eb1241a0ed4805b1bf049ce3255a50e401bf67b1b7901daf264e4c80` | The downloaded archive has the staged package's files. A new app that depends on it by version builds for web and Android (build only). The same app on the staged package drew and reacted to touch on an Android 16 emulator and in Chromium. iOS: consumer builds of the staged package |
 | `kineto_runtime` (pub.dev) | 0.1.0-dev.1 | 2026-11-11 | `57d7f2f` | `3017d42fb63dfee42c49653657f7b2ff7a59e1bc687fd88178c1bb927bc68de9` | Not recorded here |
