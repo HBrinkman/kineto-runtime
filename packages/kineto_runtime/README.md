@@ -27,10 +27,11 @@ release notes with `scripts/package_flutter.sh`.
 
 ```yaml
 dependencies:
-  kineto_runtime: 0.1.0-dev.1
+  kineto_runtime: 0.1.0-dev.2
 ```
 
-Until a version is published, depend on a built checkout instead; see
+Upgrading from 0.1.0-dev.1? The changelog lists what changed for your code. To
+work on the package itself, depend on a built checkout instead; see
 [Building and installing from source](https://github.com/HBrinkman/kineto-runtime/blob/main/docs/BUILDING.md).
 
 ## Use

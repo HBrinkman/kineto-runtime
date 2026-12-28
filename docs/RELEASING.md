@@ -1,6 +1,6 @@
 # Packaging and releasing
 
-**Distribution must be verified per channel.** At the 2026-12-01 audit, GitHub Releases was empty and pub.dev could not be independently verified. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
+**Distribution must be verified per channel.** Checked on 2026-12-28: pub.dev has `kineto_runtime` 0.1.0-dev.1 (published 2026-11-11, built from `57d7f2f`), and GitHub Releases and npm have nothing. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
 and checked, and the steps a release would take. Every step that publishes
 something is manual, needs the accounts listed at the end, and cannot be done
 by CI.
@@ -131,9 +131,10 @@ directory, depends on a pristine copy of the staged package, and builds:
 signing, then `tool/check_runtime_symbols.sh` on `Runner`), and `ios-sim`
 (debug simulator). Build only.
 
-### Release steps (not yet done)
+### Release steps
 
-1. Bump `version` in `packages/kineto_runtime/pubspec.yaml` and
+1. Bump `version` in `packages/kineto_runtime/pubspec.yaml`, its podspec, README and
+   `example/pubspec.lock`, and in `runtimes/web/package.json`; add the version to
    `CHANGELOG.md`; commit.
 2. `scripts/package_flutter.sh --build` and `tool/test_flutter_consumer.sh` on
    a clean checkout of that commit. Read `pub-dry-run.txt`.
@@ -149,8 +150,7 @@ signing, then `tool/check_runtime_symbols.sh` on `Runner`), and `ios-sim`
 
 - **GitHub:** write access to `HBrinkman/kineto-runtime` to push the tag and
   create the release; the Swift zip is a release asset.
-- **pub.dev:** a Google account that owns the `kineto_runtime` package name
-  (unclaimed until the first upload), ideally a verified publisher for the
+- **pub.dev:** the Google account that uploaded `kineto_runtime`, ideally a verified publisher for the
   project's domain, which needs DNS verification of that domain.
 - **Apple:** none for packaging. Static libraries are not code-signed; apps
   sign them with their own identity. Device testing needs a development team.

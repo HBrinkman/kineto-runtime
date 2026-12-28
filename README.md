@@ -9,11 +9,10 @@ this repository contains only the runtime.
 
 ## Status
 
-**Pre-release.** Nothing here has been released from this repository yet: use it from
-a clone (see below). The packages are at version 0.1.0-dev.1, and nothing has been tested on
-a physical device. Before relying on a published package, check
-[pub.dev](https://pub.dev/packages/kineto_runtime) and
-[GitHub Releases](https://github.com/HBrinkman/kineto-runtime/releases).
+**Pre-release.** The source is at version 0.1.0-dev.2, and nothing has been tested on a
+physical device. Only the Flutter package is published, as a pre-release on
+[pub.dev](https://pub.dev/packages/kineto_runtime); check there which version is the
+latest. Use everything else from a clone (see below).
 
 Use [platform support](docs/PLATFORM_SUPPORT.md) for evidence levels, not a marketing support claim. See [releasing](docs/RELEASING.md) for package staging and distribution verification. APIs may change.
 

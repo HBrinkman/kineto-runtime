@@ -1,8 +1,9 @@
 # Building and installing from source
 
-Nothing in this repository is published to a package registry. There is no
-CocoaPods trunk, Swift Package release, Maven, npm or pub.dev package, and no
-release tag. Every integration below builds from a clone.
+Only the Flutter package is published, as a pre-release on
+[pub.dev](https://pub.dev/packages/kineto_runtime). There is no CocoaPods trunk,
+Swift Package release, Maven or npm package, and no release tag. Every
+integration below builds from a clone.
 
 Use a specific commit SHA when you depend on this repository; `main` moves.
 
