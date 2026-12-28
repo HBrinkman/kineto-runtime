@@ -32,6 +32,6 @@ or app icons; set your own before running on a device.
 
 CI builds all four on every pull request (`.github/workflows/packaging.yml`,
 `.github/workflows/runtime-tests.yml`); the web example is also loaded in
-headless Chromium. Nothing is run on a device. The sample's device tests
+headless Chromium. CI runs nothing on a device. The sample's device tests
 (`./gradlew :sample:connectedDebugAndroidTest`, on an emulator) open every
 gallery document and tap the like button.

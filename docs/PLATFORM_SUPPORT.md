@@ -1,6 +1,6 @@
 # Platform support
 
-**Status: pre-release source evidence.** The matrix below is historical test evidence, not proof of registry publication or current physical-device support. See [README](../README.md) for the 2026-12-01 distribution check. No physical-device evidence is recorded in this matrix.
+**Status: pre-release source evidence.** The matrix below is historical test evidence, not proof of registry publication or current physical-device support. See [README](../README.md) for the 2026-12-01 distribution check. The only physical-device evidence is the iPad runs [below](#device-runs).
 
 ## Evidence levels
 
@@ -11,7 +11,7 @@
 | **Compile** | Builds. Says nothing about behaviour. |
 | **Package** | The staged distributable (`scripts/package_swift.sh`, `scripts/package_flutter.sh`) was built, verified and consumed by a new, throwaway app or package that compiled and linked against it (`tool/test_swift_consumer.sh`, `tool/test_flutter_consumer.sh`). Build only: nothing was launched. |
 | **Upstream emulator / simulator** | Recorded by the private source repository at the extraction commit on an Android 16 (API 36) arm64 emulator or the iOS simulator. Not re-run in this repository. |
-| **Device** | Physical hardware. **None.** |
+| **Device** | Physical hardware. Only the Swift and Flutter packages, on one iPad: see [Device runs](#device-runs). |
 
 The iOS simulator cannot draw with this renderer (it lacks the indirect
 execution vello needs), so a simulator run proves logic, touch and lifecycle,
@@ -25,8 +25,8 @@ GPU drivers.
 | Engine (Rust) | `engine/kineto_engine` | vello scene building (`vello-render`) | Host; CI workflow | source |
 | Web | `runtimes/web` | Canvas 2D fallback (no WebGPU yet) | Host (wasm parity in Node); `examples/web` plays and draws in headless Chromium with no console errors; CI workflow | committed wasm, file dependency |
 | Flutter web | `packages/kineto_runtime` | Canvas 2D via the web runtime | Package: a new app on the staged package builds for web with the wasm bundled unchanged. `runtimes/parity/run_flutter_web_smoke.mjs` draws every gallery document in headless Chromium and taps one (local run, 2026-12-24) | path or git dependency; staged pub package |
-| iOS (Swift) | `Package.swift` (root), `runtimes/swift/KinetoRuntime` | Metal via wgpu/vello | Package: the distribution zip and the root package link into new consumer packages for device and simulator; the package's own tests and `examples/ios-swiftui` build for both. XCTests not run here (CI runs them on a simulator). Upstream simulator for logic | local Swift package after `scripts/bootstrap.sh ios`; zip binary target after a release |
-| Flutter iOS | `packages/kineto_runtime` | Metal platform view | Package: a new app on the staged package builds for device (release, Swift Package Manager and CocoaPods; all FFI symbols linked) and simulator. Upstream simulator for logic; rendering **not proven** | path dependency on a built clone; staged pub package |
+| iOS (Swift) | `Package.swift` (root), `runtimes/swift/KinetoRuntime` | Metal via wgpu/vello | Package: the distribution zip and the root package link into new consumer packages for device and simulator; the package's own tests and `examples/ios-swiftui` build for both. XCTests not run here (CI runs them on a simulator). Upstream simulator for logic. Device: `examples/ios-swiftui` on one iPad, 2026-12-28 | local Swift package after `scripts/bootstrap.sh ios`; zip binary target after a release |
+| Flutter iOS | `packages/kineto_runtime` | Metal platform view | Package: a new app on the staged package builds for device (release, Swift Package Manager and CocoaPods; all FFI symbols linked) and simulator. Upstream simulator for logic. Device: the package's example on one iPad, 2026-12-28 | path dependency on a built clone; staged pub package |
 | Android (Kotlin) | `runtimes/android/KinetoRuntime` | Vulkan/GLES via wgpu/vello | Compile: library (AAR) and `sample` APK build. Emulator (local run, 2026-12-24): the library's and the sample's device tests, including every gallery document drawn | Gradle module after `scripts/bootstrap.sh android` |
 | Flutter Android | `packages/kineto_runtime` | native `SurfaceView` | Package: a new app on the staged package builds an APK with both ABIs. Emulator (local run, 2026-12-24): device tests, and the smoke script's draw, tap and resume | path dependency on a built clone; staged pub package |
 | Flutter desktop (macOS/Linux) | `packages/kineto_runtime` | none: FFI logic only, `unsupported` for views | Host (macOS) Dart tests; CI workflow (Linux) | path dependency |
@@ -34,6 +34,16 @@ GPU drivers.
 
 Android ABIs: `arm64-v8a` and `x86_64` only. iOS: device `arm64`, simulator
 `arm64` + `x86_64`.
+
+## Device runs
+
+| Date | Device | What ran | Result |
+| --- | --- | --- | --- |
+| 2026-12-28 | iPad Pro 11-inch (3rd generation, `iPad13,4`), iPadOS 27.2.1 | `examples/ios-swiftui`, Release build, with the sources of `ba0de0d` | Screenshots show all seven gallery documents drawn, without an error. By hand, reported as working: tap with sound, two touches at once, dragging, inputs and blends, returning from the background, rotation |
+| 2026-12-28 | The same iPad | `packages/kineto_runtime/example`, Release build, with the sources of `60f1cc8` (built from source, not the staged package) | By hand, reported as working: the animations, and the sound when the heart is tapped. Returning from the background and rotation were not reported separately |
+
+Frame rate, memory and the time to the first frame were not measured. No iPhone,
+no Android device and no web build ran on hardware.
 
 ## Document versions
 
@@ -77,7 +87,9 @@ Evidence: `engine/kineto_engine/tests/untrusted_files.rs` and `mutated_files.rs`
 - Audio: a `.kvk` carries no audio bytes, so the app ships the files. The Swift
   and Android packages play them with `KinetoAudioDirector`, the Flutter view
   with `sounds:`. Plain web reports which sound fired and leaves playback to
-  the page. Playback was not listened to on a device.
+  the page. Playback was heard on one iPad, with the Swift
+  and Flutter packages. Both examples leave the audio session alone, so silent
+  mode mutes them.
 - Android: a document without an opaque background draws on a `TextureView`, which
   costs more than the `SurfaceView` an opaque one gets.
 - The first native view in a process compiles GPU pipelines, on a background

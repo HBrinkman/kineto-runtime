@@ -7,8 +7,8 @@ The engine is written in Rust; this package calls its C ABI through
 
 **Pre-release.** The API may still change. See the
 [platform support matrix](https://github.com/HBrinkman/kineto-runtime/blob/main/docs/PLATFORM_SUPPORT.md)
-for what has been verified on which platform, and how. No platform has been
-tested on physical hardware yet.
+for what has been verified on which platform, and how. The example was
+tested on one iPad; Android and web have not been tested on a physical device yet.
 
 ## Platforms
 
@@ -27,10 +27,11 @@ release notes with `scripts/package_flutter.sh`.
 
 ```yaml
 dependencies:
-  kineto_runtime: 0.1.0-dev.1
+  kineto_runtime: 0.1.0-dev.2
 ```
 
-Until a version is published, depend on a built checkout instead; see
+Upgrading from 0.1.0-dev.1? The changelog lists what changed for your code. To
+work on the package itself, depend on a built checkout instead; see
 [Building and installing from source](https://github.com/HBrinkman/kineto-runtime/blob/main/docs/BUILDING.md).
 
 ## Use
