@@ -1,6 +1,6 @@
 # Packaging and releasing
 
-**Distribution must be verified per channel.** Checked on 2026-12-28: pub.dev has `kineto_runtime` 0.1.0-dev.1 and 0.1.0-dev.2 (see [Published versions](#published-versions)), GitHub Releases has the Swift package 0.1.0-dev.2, and npm has nothing. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
+**Distribution must be verified per channel.** Checked on 2026-12-28: pub.dev has `kineto_runtime` 0.1.0-dev.1 and 0.1.0-dev.2 (see [Published versions](#published-versions)), GitHub Releases has the Swift package 0.1.0-dev.2, and Maven Central and npm have nothing. Do not equate source checkout, staged artifacts, registry publication and physical-device support. This file describes how the distributable packages are built
 and checked, and the steps a release would take. Every step that publishes
 something is manual, needs the accounts listed at the end, and cannot be done
 by CI.
@@ -9,8 +9,10 @@ by CI.
 | --- | --- | --- | --- |
 | Swift (`KinetoRuntime`, `KinetoRuntimeC`) | root `Package.swift` + `KinetoRuntimeC.xcframework.zip` binary target | `scripts/package_swift.sh` | `build/dist/swift/` |
 | Flutter (`kineto_runtime`) | pub.dev package with the engine bundled for iOS, Android and web | `scripts/package_flutter.sh` | `build/dist/flutter/kineto_runtime/` |
+| Android (`com.keyvotion.kineto:kineto-runtime`) | Maven Central bundle: AAR with the engine bundled, sources, javadoc, POM | `scripts/package_android.sh` | `build/dist/android/` |
 
-Android (Maven) and npm packaging are out of scope here.
+The Android package can be built and checked, but has not been published. npm
+packaging is out of scope here.
 
 ## Swift
 
@@ -149,6 +151,59 @@ signing, then `tool/check_runtime_symbols.sh` on `Runner`), and `ios-sim`
    pub.dev version cannot be deleted or replaced**; it can only be retracted
    within seven days. Publish from the staged directory only.
 
+## Android
+
+### What is built
+
+`scripts/package_android.sh` (needs JDK 17 or 21; add `--build` to build the
+engine libraries first):
+
+1. strips debug info from the two engine libraries exactly as the Flutter
+   package does, and checks them with `tool/check_binary_paths.py`;
+2. builds the AAR, sources jar, javadoc jar, POM and Gradle metadata as
+   `com.keyvotion.kineto:kineto-runtime:<version>`, with the version from
+   `packages/kineto_runtime/pubspec.yaml`, into a local file repository. The
+   Gradle build has no task that uploads;
+3. checks the AAR holds those same libraries and all notices, and that the POM
+   has every element Maven Central requires;
+4. with `--sign KEY`: signs each file with GnuPG and writes
+   `build/dist/android/central-bundle.zip`, the file to upload.
+
+The Kotlin package stays `app.kineto.runtime`; only the Maven group is
+`com.keyvotion.kineto`.
+
+### Consumer checks
+
+`tool/test_android_consumer.sh` creates an app in a temporary directory that
+depends on the coordinate, builds it as debug and as release with R8, and checks
+that both APKs carry the package's engine libraries, 16 KB aligned. Build only.
+With `--keep` the app stays, to install on an emulator. `--central <version>` does
+the same against the published package.
+
+### Setup, once
+
+1. An account on <https://central.sonatype.com>. Register the namespace
+   `com.keyvotion`, put the verification key it shows in a TXT record on
+   `keyvotion.com` itself (no subdomain), and only then press verify: a check that
+   comes too early is cached. The namespace covers group IDs below it, such as
+   `com.keyvotion.kineto`.
+2. A GnuPG key: `gpg --quick-gen-key "<name> <email>" rsa4096 sign 2y`. The name and
+   email are public. Publish it with
+   `gpg --keyserver keyserver.ubuntu.com --send-keys <fingerprint>`, and keep a backup of
+   the key and its passphrase outside this repository.
+
+### Release steps
+
+1. On a clean checkout of the commit to release:
+   `scripts/package_android.sh --build --sign <fingerprint>`, then
+   `tool/test_android_consumer.sh`. `source_dirty` in `build-info.json` must be `false`.
+2. On <https://central.sonatype.com/publishing>, choose *Publish Component* and
+   upload `central-bundle.zip`. Central validates it and then waits; at this point it can
+   still be dropped.
+3. Press *Publish*. **A version on Maven Central can never be changed or
+   deleted**; a fix needs a new version.
+4. When it is available: `tool/test_android_consumer.sh --central <version>`, then record it below.
+
 ## Accounts and setup a release needs
 
 - **GitHub:** write access to `HBrinkman/kineto-runtime` to push the tag and
@@ -157,7 +212,8 @@ signing, then `tool/check_runtime_symbols.sh` on `Runner`), and `ios-sim`
   project's domain, which needs DNS verification of that domain.
 - **Apple:** none for packaging. Static libraries are not code-signed; apps
   sign them with their own identity. Device testing needs a development team.
-- **Android:** none for packaging (no Maven publication here).
+- **Android:** none for packaging. Publishing needs the Maven Central account,
+  verified namespace and GnuPG key described under [Android](#android).
 - **CI:** `.github/workflows/packaging.yml` runs on the `macos-26` GitHub-hosted
   image (Xcode 26.6 by default). To run it on the maintainer's Mac (Xcode 27.1),
   a self-hosted runner with the label `kineto-runtime-build`, dispatch the

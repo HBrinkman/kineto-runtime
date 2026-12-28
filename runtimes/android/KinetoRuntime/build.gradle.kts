@@ -92,8 +92,10 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
 
-// Only the detached consumer harness uses this publication. Its coordinate
-// and file repository are fixed so an ordinary Android build cannot publish.
+// Two callers use this publication: the detached consumer harness, with a test
+// coordinate, and scripts/package_android.sh, which passes kinetoMavenVersion for
+// the real one. Both write to a fixed file repository in the build directory:
+// no Gradle task here can upload anything.
 abstract class PrepareKinetoLocalMavenNotices @Inject constructor(
     private val fileSystem: FileSystemOperations
 ) : DefaultTask() {
@@ -121,6 +123,9 @@ abstract class PrepareKinetoLocalMavenNotices @Inject constructor(
 if (providers.gradleProperty("kinetoLocalMaven").orNull == "true") {
     apply(plugin = "maven-publish")
 
+    val releaseVersion = providers.gradleProperty("kinetoMavenVersion").orNull
+    val packagedJniLibs = providers.gradleProperty("kinetoMavenJniLibs").orNull
+
     val rootNoticeFiles = listOf("LICENSE", "THIRD_PARTY_NOTICES.md").map(repoRoot::resolve)
     val dependencyNoticeFiles = listOf("licenses/RUST_LICENSE_TEXTS.txt", "licenses/rust-crates.tsv").map(repoRoot::resolve)
     val missingNotices = (rootNoticeFiles + dependencyNoticeFiles).filterNot { it.isFile }
@@ -138,7 +143,13 @@ if (providers.gradleProperty("kinetoLocalMaven").orNull == "true") {
         publishing {
             singleVariant("release") {
                 withSourcesJar()
+                if (releaseVersion != null) withJavadocJar()
             }
+        }
+        if (packagedJniLibs != null) {
+            // Already stripped and checked by the script: package those bytes as they are.
+            sourceSets.getByName("main").jniLibs.setSrcDirs(listOf(file(packagedJniLibs)))
+            packaging.jniLibs.keepDebugSymbols += "**/libkineto_engine.so"
         }
     }
 
@@ -152,13 +163,31 @@ if (providers.gradleProperty("kinetoLocalMaven").orNull == "true") {
         }
         publications {
             create<MavenPublication>("kinetoLocalTest") {
-                groupId = "invalid.kineto"
+                groupId = if (releaseVersion == null) "invalid.kineto" else "com.keyvotion.kineto"
                 artifactId = "kineto-runtime"
-                version = "0.0.0-local"
+                version = releaseVersion ?: "0.0.0-local"
+                // Maven Central refuses a POM without any one of these.
                 pom {
-                    name.set("Kineto Android runtime (local test)")
+                    name.set(if (releaseVersion == null) "Kineto Android runtime (local test)" else "Kineto Android runtime")
+                    description.set("Plays interactive vector animations exported from Kineto (.kvk) in native Android apps.")
+                    url.set("https://kineto.keyvotion.com")
                     licenses {
-                        license { name.set("MIT") }
+                        license {
+                            name.set("MIT")
+                            url.set("https://github.com/HBrinkman/kineto-runtime/blob/main/LICENSE")
+                        }
+                    }
+                    developers {
+                        developer {
+                            id.set("HBrinkman")
+                            name.set("HBrinkman")
+                            url.set("https://github.com/HBrinkman")
+                        }
+                    }
+                    scm {
+                        url.set("https://github.com/HBrinkman/kineto-runtime")
+                        connection.set("scm:git:https://github.com/HBrinkman/kineto-runtime.git")
+                        developerConnection.set("scm:git:ssh://git@github.com/HBrinkman/kineto-runtime.git")
                     }
                 }
             }
